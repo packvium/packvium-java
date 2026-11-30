@@ -25,6 +25,16 @@ final class Units {
         "mg", 8_000L, "g", 8_000_000L, "kg", 8_000_000_000L, "oz", 226_796_185L, "lb", 3_628_738_960L,
         "lbs", 3_628_738_960L, "tick", 1L, "ticks", 1L});
 
+    /**
+     * Every name the engines read in {@code units.length}, after stripping ASCII whitespace and
+     * lowering ASCII case, to the {@link #LENGTH} key it means.
+     */
+    private static final Map<String, String> REQUEST_LENGTH_UNITS = Map.ofEntries(
+            Map.entry("mm", "mm"), Map.entry("cm", "cm"), Map.entry("m", "m"), Map.entry("in", "in"),
+            Map.entry("inch", "inch"), Map.entry("inches", "inches"), Map.entry("ft", "ft"), Map.entry("tick", "tick"),
+            Map.entry("ticks", "ticks"), Map.entry("millimeter", "mm"), Map.entry("millimeters", "mm"));
+    private static final String ASCII_SPACE = " \t\n\r\u000b\f";
+
     static final BigInteger TICKS_PER_GRAM = BigInteger.valueOf(8_000_000L);
     static final BigInteger TICKS_PER_KG = BigInteger.valueOf(8_000_000_000L);
 
@@ -49,6 +59,45 @@ final class Units {
             table.put((String) pairs[index], BigInteger.valueOf((Long) pairs[index + 1]));
         }
         return table;
+    }
+
+    /**
+     * {@code units.length} as every engine reads it: {@code units} or {@code units.length} absent
+     * or null is millimetres; {@code units} that is not an object, or a length unit the engines do
+     * not know, is refused naming the field rather than failing inside the arithmetic.
+     */
+    static String lengthUnit(Object request) {
+        Object units = Json.get(request, "units");
+        if (units == null) {
+            return "mm";
+        }
+        if (!Json.isDict(units)) {
+            throw MalformedResult.contract("units must be an object");
+        }
+        Object length = Json.get(units, "length");
+        if (length == null) {
+            return "mm";
+        }
+        String key = length instanceof String text ? stripAsciiSpace(text) : "";
+        String unit = key.chars().allMatch(character -> character < 128)
+                ? REQUEST_LENGTH_UNITS.get(key.toLowerCase(Locale.ROOT))
+                : null;
+        if (unit == null) {
+            throw MalformedResult.contract("units.length must be one of mm, cm, m, in, ft");
+        }
+        return unit;
+    }
+
+    private static String stripAsciiSpace(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && ASCII_SPACE.indexOf(text.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start && ASCII_SPACE.indexOf(text.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return text.substring(start, end);
     }
 
     /** {@code table[unit]}, an exact key. */

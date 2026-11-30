@@ -109,7 +109,7 @@ public final class ExactSmallSolver implements SingleContainerSolver {
         List<ItemInstance> unpacked = items.stream().filter(item -> !packed.contains(item.id())).toList();
         // Proves only the maximum item count reachable through the generated points; it stops at
         // the first full packing and does not minimise the rest of the objective vector.
-        return new SingleContainerSolution(search.best, unpacked, false, deadline.expired(), false);
+        return new SingleContainerSolution(search.best, unpacked, false, deadline.stopped(), false);
     }
 
     /** One branch-and-bound run; its incumbent is mutable per-call state. */

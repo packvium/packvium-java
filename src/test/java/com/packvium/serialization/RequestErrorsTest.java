@@ -139,8 +139,6 @@ class RequestErrorsTest {
         Map<String, Object> origin = new LinkedHashMap<>();
         origin.put("x", null);
         nullAxis.put("origin", origin);
-        Map<String, Object> nullUnit = new LinkedHashMap<>();
-        nullUnit.put("length", null);
         return Stream.of(
                 Arguments.of(container("obstacles", List.of(noId)), "'id'"),
                 Arguments.of(container("obstacles", List.of(nullAxis)), "invalid decimal or fraction: None"),
@@ -148,7 +146,6 @@ class RequestErrorsTest {
                 Arguments.of(container("rate_table", Map.of("weight_brackets_g", List.of(1000L))), "'prices_minor'"),
                 Arguments.of(item("tags", List.of(List.of())), "unhashable type: 'list'"),
                 Arguments.of(item("tags", List.of(Map.of("k", 1L))), "unhashable type: 'dict'"),
-                Arguments.of(top("units", nullUnit), "unsupported length unit: None"),
                 Arguments.of(item("id", ""), "item id is required"),
                 // The reference names the model's field, not the request's.
                 Arguments.of(item("compression_ratio", new BigDecimal("0.5")),
@@ -177,6 +174,40 @@ class RequestErrorsTest {
     }
 
     /** The solver list is a closed vocabulary: anything but a list of its names is refused at its pointer. */
+    static Stream<Arguments> notBooleans() {
+        Stream.Builder<Arguments> cases = Stream.builder();
+        for (Object value : List.of("no", "true", 0L, 1L, List.of())) {
+            for (String name : List.of("keep_upright", "stackable", "must_be_on_floor")) {
+                cases.add(Arguments.of(item(name, value), "/items/0/" + name));
+            }
+            cases.add(Arguments.of(configuration("require_placement_coordinates", value),
+                    "/configuration/require_placement_coordinates"));
+        }
+        return cases.build();
+    }
+
+    /** Only JSON true or false: a truthiness reading would pack "no" as yes. */
+    @ParameterizedTest
+    @MethodSource("notBooleans")
+    void aBooleanFieldRefusesAnythingButABoolean(Consumer<Map<String, Object>> edit, String field) {
+        InvalidRequestException error = refusal(edit);
+        assertEquals(List.of("wrong_type", field, "must be a boolean"),
+                List.of(error.reason(), error.field(), error.detail()));
+    }
+
+    @Test
+    void nullUnitsReadAsTheirDefaults() {
+        Map<String, Object> nullLength = new LinkedHashMap<>();
+        nullLength.put("length", null);
+        Map<String, Object> nullOutput = new LinkedHashMap<>();
+        nullOutput.put("length_unit", null);
+        nullOutput.put("weight_unit", null);
+        Map<String, Object> data = request();
+        data.put("units", nullLength);
+        data.put("output", nullOutput);
+        assertTrue(RequestPacker.pack(data).containsKey("status"));
+    }
+
     static Stream<Arguments> solverLists() {
         String names = "must be one of [\"grid\",\"extreme_points\",\"homogeneous_blocks\",\"layer\","
                 + "\"maximal_spaces\",\"exact_small\"]";

@@ -26,17 +26,15 @@ final class Lattice {
     }
 
     /** The result with every valid summary expanded into placements; the result itself is not changed. */
-    static Object materialize(Object request, Object result, Ordered<ItemSpec> items, Ordered<ContainerSpec> containers,
-            BigInteger clearance, List<ResultIssue> issues) {
+    static Object materialize(boolean coordinatesRequired, Object result, Ordered<ItemSpec> items,
+            Ordered<ContainerSpec> containers, BigInteger clearance, List<ResultIssue> issues) {
         List<?> packedContainers = Json.items(Json.at(result, "containers"), "result.containers");
         if (packedContainers.stream().noneMatch(packed -> Json.has(packed, "lattice_summary"))) {
             return result;
         }
-        boolean optional = Boolean.FALSE.equals(
-                Json.get(Json.get(request, "configuration", Map.of()), "require_placement_coordinates"));
         List<Object> expanded = new ArrayList<>();
         for (Object packed : packedContainers) {
-            List<Object> placements = expand(packed, optional, items, containers, clearance, issues);
+            List<Object> placements = expand(packed, coordinatesRequired, items, containers, clearance, issues);
             if (placements == null) {
                 expanded.add(packed);
             } else {
@@ -50,14 +48,14 @@ final class Lattice {
         return copy;
     }
 
-    private static List<Object> expand(Object packed, boolean optional, Ordered<ItemSpec> items,
+    private static List<Object> expand(Object packed, boolean coordinatesRequired, Ordered<ItemSpec> items,
             Ordered<ContainerSpec> containers, BigInteger clearance, List<ResultIssue> issues) {
         Object summary = Json.get(packed, "lattice_summary");
         if (summary == null) {
             return null;
         }
         String containerId = PyFormat.str(Json.get(packed, "id", "?"));
-        if (!optional) {
+        if (coordinatesRequired) {
             issues.add(new ResultIssue("unexpected_lattice_summary", containerId
                     + ": request requires explicit placement coordinates"));
         }

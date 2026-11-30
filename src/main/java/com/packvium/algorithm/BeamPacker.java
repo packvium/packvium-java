@@ -58,6 +58,13 @@ public final class BeamPacker {
                     exhausted = true;
                     break;
                 }
+                // A spent budget would stop this node before its first counted step, so it is not
+                // counted either: a counter never passes its limit.
+                if (deadline.effortStops()) {
+                    exhausted = true;
+                    expansions.add(new Node(node.state(), concat(node.unplaced(), batch)));
+                    continue;
+                }
                 nodes++;
                 stats.searchNodesExpanded++;
                 List<ContainerState> children;
@@ -98,7 +105,7 @@ public final class BeamPacker {
             FutureBound bound = FutureBound.of(future, container.maxPayload().map(Weight::ticks));
             beam = first(StableSorter.sortBy(expansions, node -> nodeKey(node, bound, byVolume)), width);
             if (exhausted) {
-                return new SingleContainerSolution(incumbent.state(), incumbent.unplaced(), false, deadline.expired(),
+                return new SingleContainerSolution(incumbent.state(), incumbent.unplaced(), false, deadline.stopped(),
                         false);
             }
         }
@@ -148,6 +155,11 @@ public final class BeamPacker {
             List<Node> expansions = new ArrayList<>();
             boolean exhausted = false;
             for (Node node : beam) {
+                if (deadline.effortStops()) {
+                    exhausted = true;
+                    expansions.add(new Node(node.state(), concat(node.unplaced(), batch)));
+                    continue;
+                }
                 stats.searchNodesExpanded++;
                 List<ContainerState> children;
                 try {

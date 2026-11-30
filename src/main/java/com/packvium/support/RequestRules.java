@@ -55,6 +55,8 @@ public final class RequestRules {
             "minimum_support_ratio", "multi_start_orders", "objective", "require_placement_coordinates", "seed",
             "solver_profile", "solvers", "time_limit_ms");
     private static final List<String> SIDES = List.of("length", "width", "height");
+    /** The item fields the request schema types {@code boolean}, in schema order. */
+    private static final List<String> ITEM_BOOLEANS = List.of("keep_upright", "stackable", "must_be_on_floor");
     private static final List<String> AXES = List.of("x", "y", "z");
     private static final String WEIGHT_UNIT = "g";
     /** Container fields a flat bag refuses, in reporting order. */
@@ -92,7 +94,11 @@ public final class RequestRules {
 
     // ---------------------------------------------------------------------------- the rules
 
-    private static String units(Object raw) {
+    /**
+     * The request's length unit, admitted with the ordinary request's error and field before any
+     * measure is read: {@code mm} when {@code units} or its {@code length} is absent or null. O(1).
+     */
+    public static String units(Object raw) {
         if (raw == null) {
             return "mm";
         }
@@ -132,6 +138,7 @@ public final class RequestRules {
         }
         optionalRatio(configuration, "minimum_support_ratio", where, 1L);
         optionalMeasure(configuration, "clearance", where, Kind.LENGTH, unit);
+        optionalBoolean(configuration, "require_placement_coordinates", where);
         Object effort = configuration.get("effort_budget");
         if (effort != null) {
             Map<?, ?> budget = objectAt(effort, where + "/effort_budget");
@@ -171,6 +178,17 @@ public final class RequestRules {
         optionalEachOneOf(item, "allowed_rotations", where, ROTATIONS);
         optionalOneOf(item, "ground_contact_rule", where, GROUND_CONTACT_RULES);
         optionalOneOf(item, "shape_type", where, SHAPE_TYPES);
+        for (String name : ITEM_BOOLEANS) {
+            optionalBoolean(item, name, where);
+        }
+    }
+
+    /** Only JSON {@code true}/{@code false}: a truthiness reading would pack {@code "no"} as yes. O(1). */
+    private static void optionalBoolean(Map<?, ?> object, String name, String where) {
+        Object value = object.get(name);
+        if (value != null && !(value instanceof Boolean)) {
+            throw refuse("wrong_type", where + "/" + name, "must be a boolean");
+        }
     }
 
     /**

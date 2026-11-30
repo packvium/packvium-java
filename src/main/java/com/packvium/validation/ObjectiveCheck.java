@@ -20,7 +20,8 @@ final class ObjectiveCheck {
     private record Billing(Object divisor, Object lengthUnit, Object weightUnit) {
     }
 
-    static void check(Object request, Object result, Context context, Ordered<ContainerSpec> fabricated,
+    /** Checks the reported score against the recomputed one, and returns the reported score. */
+    static List<BigInteger> check(Object request, Object result, Context context, Ordered<ContainerSpec> fabricated,
             List<ResultIssue> issues) {
         Object configuration = Json.get(request, "configuration", Map.of());
         Object selected = Json.get(configuration, "objective", "default");
@@ -41,6 +42,7 @@ final class ObjectiveCheck {
             issues.add(new ResultIssue("score_mismatch", "reported " + PyFormat.intList(reported) + ", recomputed "
                     + PyFormat.intList(recomputed)));
         }
+        return reported;
     }
 
     private static List<BigInteger> objective(Object result, Context context, Ordered<ContainerSpec> fabricated,

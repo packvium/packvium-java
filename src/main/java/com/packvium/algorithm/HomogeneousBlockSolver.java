@@ -45,6 +45,11 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
     public static final int LOOKAHEAD_WIDTH = 4;
     /** The lookahead's lattice-node budget per mode, as a multiple of the node limit. */
     public static final long LOOKAHEAD_NODE_FACTOR = 64;
+    /**
+     * Lattice nodes one mode may enumerate under every profile but {@code quality} -- the bound
+     * {@code quality} gives the same solver through {@code containerPlanNodeLimit}.
+     */
+    public static final long START_NODE_LIMIT = 100_000;
 
     private final List<PlacementConstraint> constraints;
     private final List<Mode> modes;
@@ -55,8 +60,10 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
     }
 
     /**
-     * {@code fast} and {@code balanced} leave {@code containerPlanNodeLimit} at one, which would
-     * stop the lattice enumeration before its first block; their start carries its own bound.
+     * Every profile but {@code quality} leaves {@code containerPlanNodeLimit} at one, which would
+     * stop the lattice enumeration before its first block, so under them the solver carries its
+     * own bound ({@link #START_NODE_LIMIT}); the start {@code fast} and {@code balanced} add passes
+     * it as {@code nodeLimit}.
      */
     public HomogeneousBlockSolver(List<PlacementConstraint> constraints, List<Mode> modes, Optional<Long> nodeLimit) {
         this.constraints = List.copyOf(constraints);
@@ -86,14 +93,12 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
             return new ExtremePointSolver(constraints, new DefaultCandidateScorer())
                     .packOne(container, sequence, items, config, stats, deadline);
         }
-        long limit = nodeLimit.orElse(config.containerPlanNodeLimit());
+        long limit = nodeLimit(config);
         boolean byVolume = config.objective().equals("maximum_volume");
         Map<Group, Lattice> lattices = new HashMap<>();
         SingleContainerSolution best = null;
-        boolean reached = false;
         for (Mode mode : modes) {
             if (deadline.expired()) {
-                reached = true;
                 break;
             }
             SingleContainerSolution solution = packMode(container, sequence, items, config, stats, deadline, mode,
@@ -102,15 +107,28 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                 solution = lookahead(container, sequence, items, config, stats, deadline, mode,
                         limit * LOOKAHEAD_NODE_FACTOR, lattices, solution);
             }
-            reached = reached || solution.timeLimitReached();
             if (best == null || solutionKey(solution, byVolume).compareTo(solutionKey(best, byVolume)) < 0) {
                 best = solution;
             }
         }
+        // Only the deadline or the effort budget marks the answer as stopped by a limit: the node
+        // limit is a search bound, and the answer it leaves is the search's own.
         if (best == null) {
-            return new SingleContainerSolution(new ContainerState(container, sequence), items, false, reached, false);
+            return new SingleContainerSolution(new ContainerState(container, sequence), items, false,
+                    deadline.stopped(), false);
         }
-        return new SingleContainerSolution(best.state(), best.unpacked(), false, reached, false);
+        return new SingleContainerSolution(best.state(), best.unpacked(), false, deadline.stopped(), false);
+    }
+
+    /**
+     * Lattice nodes one mode may enumerate: the start's own bound, {@code quality}'s
+     * {@code containerPlanNodeLimit}, or {@link #START_NODE_LIMIT} under any other profile.
+     */
+    private long nodeLimit(PackingConfig config) {
+        if (nodeLimit.isPresent()) {
+            return nodeLimit.get();
+        }
+        return config.profile() == SolverProfile.QUALITY ? config.containerPlanNodeLimit() : START_NODE_LIMIT;
     }
 
     boolean supports(Container container, List<ItemInstance> items, PackingConfig config) {
@@ -171,7 +189,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                 config, stats, deadline, mode, limit, lattices, new long[] {0});
         SingleContainerSolution solution = completion.solution();
         return new SingleContainerSolution(solution.state(), solution.unpacked(), false,
-                completion.reached() || deadline.expired(), false);
+                completion.reached() || deadline.stopped(), false);
     }
 
     /** The items by type, keyed by item id in byte order, as the reference engine's ksort(SORT_STRING) does. */
@@ -192,7 +210,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
     /**
      * Commit each round's leading block until nothing more fits; mutates {@code state} and
      * {@code remaining}. The solution's limit flag is whether a limit stopped it; a stopped round
-     * commits nothing.
+     * commits nothing, and a block the effort budget cuts commits only the members it had room for.
      */
     private static Completion complete(Container container, ContainerState state, List<Space> spaces,
             Map<String, List<ItemInstance>> remaining, Map<String, List<Form>> forms, PackingConfig config,
@@ -211,7 +229,11 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
             if (leading.isEmpty()) {
                 break;
             }
-            free = commitBlock(state, free, remaining, leading.get(0), config, stats);
+            free = commitBlock(state, free, remaining, leading.get(0), config, stats, deadline);
+            if (free == null) {
+                reached = true;
+                break;
+            }
         }
         List<ItemInstance> unpacked = new ArrayList<>();
         remaining.values().forEach(unpacked::addAll);
@@ -260,7 +282,12 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
             for (Block block : known == null ? leading : leading.subList(1, leading.size())) {
                 ContainerState trialState = state.copy();
                 Map<String, List<ItemInstance>> trialRemaining = copyOf(remaining);
-                List<Space> trialSpaces = commitBlock(trialState, spaces, trialRemaining, block, config, stats);
+                List<Space> trialSpaces = commitBlock(trialState, spaces, trialRemaining, block, config, stats,
+                        deadline);
+                if (trialSpaces == null) {
+                    reached = true;
+                    break;
+                }
                 Completion trial = complete(container, trialState, trialSpaces, trialRemaining, forms, config,
                         stats, deadline, mode, limit, lattices, nodes);
                 if (trial.reached()) {
@@ -280,10 +307,13 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                 best = known;
                 bestKey = chosen.key();
             }
-            spaces = commitBlock(state, spaces, remaining, chosen.block(), config, stats);
+            spaces = commitBlock(state, spaces, remaining, chosen.block(), config, stats, deadline);
+            if (spaces == null) {
+                break;
+            }
         }
         return new SingleContainerSolution(best.state(), best.unpacked(), false,
-                best.timeLimitReached() || deadline.expired(), false);
+                best.timeLimitReached() || deadline.stopped(), false);
     }
 
     private static boolean anyRemaining(Map<String, List<ItemInstance>> remaining) {
@@ -296,13 +326,28 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
         return copy;
     }
 
-    /** Place every member of {@code block}, bottom layer first, and return the spaces left. */
+    /**
+     * Place the members of {@code block}, bottom layer first, and return the spaces left, or null
+     * when the effort budget stopped the block.
+     *
+     * <p>Each member is one counted candidate and placement. When the budget has room for fewer
+     * than the whole block, the members it has room for are placed, the budget records the stop,
+     * and the search ends here: a counter never passes its limit. O(members + spaces).
+     */
     private static List<Space> commitBlock(ContainerState state, List<Space> spaces,
-            Map<String, List<ItemInstance>> remaining, Block block, PackingConfig config, SearchStats stats) {
+            Map<String, List<ItemInstance>> remaining, Block block, PackingConfig config, SearchStats stats,
+            Deadline deadline) {
+        long[] ceilings = deadline.placementCeilings(stats);
+        int members = (int) Math.max(0, Math.min(block.count(), Math.min(ceilings[0] - stats.placementsAttempted,
+                ceilings[1] - stats.candidatesEvaluated)));
         List<ItemInstance> available = remaining.get(block.itemId());
-        List<ItemInstance> chosen = new ArrayList<>(available.subList(0, (int) block.count()));
-        remaining.put(block.itemId(), new ArrayList<>(available.subList((int) block.count(), available.size())));
+        List<ItemInstance> chosen = new ArrayList<>(available.subList(0, members));
+        remaining.put(block.itemId(), new ArrayList<>(available.subList(members, available.size())));
         commit(state, block, chosen, config, stats);
+        if (members < block.count()) {
+            deadline.effortStops();
+            return null;
+        }
         Dimensions blockDimensions = Dimensions.ofTicks(block.nx() * block.envelope().length().ticks(),
                 block.ny() * block.envelope().width().ticks(), block.nz() * block.envelope().height().ticks());
         return MaximalSpaceSolver.subtractAll(spaces,
@@ -385,6 +430,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                     if (lattice.nodes() > budget) {
                         stats.searchNodesExpanded += budget;
                         nodes[0] += budget;
+                        deadline.effortStops();
                         throw new SearchCut();
                     }
                     nodes[0] += lattice.nodes();
@@ -440,28 +486,31 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                 lattice.nz(), count, (BigInteger) key.get(0), new SortKey(key));
     }
 
+    /**
+     * The block's first {@code chosen.size()} members, x fastest, then y, then z: a layer is filled
+     * before the one above it, so a member above the bottom layer rests on the member beneath it.
+     */
     private static void commit(ContainerState state, Block block, List<ItemInstance> chosen, PackingConfig config,
             SearchStats stats) {
         long clearance = config.clearance().ticks();
-        int index = 0;
         Point origin = block.space().origin();
-        for (long z = 0; z < block.nz(); z++) {
-            for (long y = 0; y < block.ny(); y++) {
-                for (long x = 0; x < block.nx(); x++) {
-                    Point point = new Point(origin.x() + x * block.envelope().length().ticks(),
-                            origin.y() + y * block.envelope().width().ticks(),
-                            origin.z() + z * block.envelope().height().ticks());
-                    Point position = new Point(point.x() + clearance, point.y() + clearance, point.z() + clearance);
-                    ItemInstance member = chosen.get(index++);
-                    // Above its bottom layer a member rests on an identical footprint; the bottom
-                    // layer rests on whatever is there.
-                    double support = z == 0 ? memberSupport(state, member, point, block.envelope()) : 1.0;
-                    state.addDirect(new Placement(member, position, block.rotation(), block.physical(),
-                            point, block.envelope(), support, Weight.ZERO));
-                    stats.candidatesEvaluated++;
-                    stats.placementsAttempted++;
-                }
-            }
+        long perLayer = block.nx() * block.ny();
+        for (int index = 0; index < chosen.size(); index++) {
+            long x = index % block.nx();
+            long y = index / block.nx() % block.ny();
+            long z = index / perLayer;
+            Point point = new Point(origin.x() + x * block.envelope().length().ticks(),
+                    origin.y() + y * block.envelope().width().ticks(),
+                    origin.z() + z * block.envelope().height().ticks());
+            Point position = new Point(point.x() + clearance, point.y() + clearance, point.z() + clearance);
+            ItemInstance member = chosen.get(index);
+            // Above its bottom layer a member rests on an identical footprint; the bottom layer
+            // rests on whatever is there.
+            double support = z == 0 ? memberSupport(state, member, point, block.envelope()) : 1.0;
+            state.addDirect(new Placement(member, position, block.rotation(), block.physical(),
+                    point, block.envelope(), support, Weight.ZERO));
+            stats.candidatesEvaluated++;
+            stats.placementsAttempted++;
         }
     }
 

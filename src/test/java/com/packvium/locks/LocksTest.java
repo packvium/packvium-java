@@ -26,13 +26,16 @@ import com.packvium.domain.Point;
 import com.packvium.domain.Rotation;
 import com.packvium.execution.Plan;
 import com.packvium.extension.ExtensionRegistry;
+import com.packvium.serialization.InvalidRequestException;
 import com.packvium.serialization.RequestPacker;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -195,6 +198,52 @@ class LocksTest {
         assertTrue(refusal.getMessage().contains("must name the locks"));
     }
 
+    // ---------------------------------------------------- the request unit, before any item
+
+    static Stream<Object> unknownLengthUnits() {
+        return Stream.of("furlong", "", 25L, true, Map.of("unit", "mm"), List.of("mm"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unknownLengthUnits")
+    void resolveReportsTheRequestUnitBeforeReadingItems(Object length) {
+        Map<String, Object> request = new LinkedHashMap<>(eightCubes());
+        request.put("units", Map.of("length", length));
+        for (boolean malformedItem : new boolean[] {false, true}) {
+            if (malformedItem) {
+                request.put("items", List.of(withoutDimensions(firstItem(request))));
+            }
+            InvalidRequestException refusal = assertThrows(InvalidRequestException.class,
+                    () -> Locks.resolveWithLocks(request, List.of()));
+            assertEquals(List.of("invalid_unit", "/units/length"), List.of(refusal.reason(), refusal.field()));
+        }
+    }
+
+    static Stream<Map<String, Object>> nullUnits() {
+        Map<String, Object> nullLength = new HashMap<>();
+        nullLength.put("length", null);
+        return Stream.of(null, Map.of(), nullLength);
+    }
+
+    @ParameterizedTest
+    @MethodSource("nullUnits")
+    void resolveReadsNullUnitsAsMillimetres(Map<String, Object> units) {
+        Map<String, Object> request = new LinkedHashMap<>(eightCubes());
+        request.put("units", units);
+        assertEquals(8, count(Locks.resolveWithLocks(request, List.of()).result()));
+    }
+
+    @SuppressWarnings("unchecked") // the fixture's items are JSON objects, decoded as maps
+    private static Map<String, Object> firstItem(Map<String, Object> request) {
+        return (Map<String, Object>) ((List<Object>) request.get("items")).get(0);
+    }
+
+    private static Map<String, Object> withoutDimensions(Map<String, Object> item) {
+        Map<String, Object> copy = new LinkedHashMap<>(item);
+        copy.remove("dimensions");
+        return copy;
+    }
+
     // --------------------------------------- a lock outside the container is inert, not fatal
 
     /**
@@ -209,7 +258,8 @@ class LocksTest {
 
         assertFalse(resolve.preserved());
         assertEquals(8, count(resolve.result()));
-        assertEquals("feasible", resolve.result().get("status"));
+        // Eight cubes fill the box exactly, which the bound proves: the load is untouched.
+        assertEquals("optimal", resolve.result().get("status"));
     }
 
     // ---------------------------------------------------------------- the constraint itself

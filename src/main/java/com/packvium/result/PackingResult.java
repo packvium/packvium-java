@@ -3,6 +3,7 @@ package com.packvium.result;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.UnpackedItem;
 import java.util.List;
+import java.util.Map;
 
 /** One ranked answer: its containers, what it left behind, and the facts about how it was found. */
 public record PackingResult(
@@ -30,10 +31,22 @@ public record PackingResult(
     public static PackingResult of(PackingStatus status, List<PackedContainer> containers, List<UnpackedItem> unpacked,
             AlgorithmReport algorithm, List<Long> score, List<String> warnings, ResultFact termination,
             String objective) {
+        return of(status, containers, unpacked, algorithm, score, warnings, termination, objective, Map.of());
+    }
+
+    /**
+     * As {@link #of(PackingStatus, List, List, AlgorithmReport, List, List, ResultFact, String)},
+     * with the fields the optimality fact states against the request's lower bound: none, or
+     * {@code lower_bound} and, where the score misses it, {@code gap_key}, {@code absolute_gap} and
+     * {@code relative_gap}.
+     */
+    public static PackingResult of(PackingStatus status, List<PackedContainer> containers, List<UnpackedItem> unpacked,
+            AlgorithmReport algorithm, List<Long> score, List<String> warnings, ResultFact termination,
+            String objective, Map<String, Object> optimalityFields) {
         boolean complete = unpacked.isEmpty();
         return new PackingResult(status, containers, unpacked, algorithm, score, warnings, List.of(),
                 new ResultFact(feasibility(status, complete)), termination,
-                new ResultFact(optimality(status, complete)), objective);
+                new ResultFact(optimality(status, complete), optimalityFields), objective);
     }
 
     public PackingResult withAlternatives(List<PackingResult> chosen) {

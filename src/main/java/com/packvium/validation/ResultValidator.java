@@ -53,15 +53,16 @@ public final class ResultValidator {
                 throw MalformedResult.contract("result is missing " + PyFormat.string(key));
             }
         }
-        String unit = Json.text(Json.get(Json.get(request, "units", Map.of()), "length", "mm"), "units.length");
+        String unit = Units.lengthUnit(request);
         Object configuration = Json.get(request, "configuration", Map.of());
+        boolean coordinatesRequired = Json.flag(configuration, "require_placement_coordinates", true, "configuration");
         BigInteger clearance = Units.toTicks(Json.get(configuration, "clearance", 0L), unit, Units.LENGTH);
         Ratio globalSupport = Units.ratioOf(Json.get(configuration, "minimum_support_ratio", 0L));
         Ordered<ItemSpec> items = Spec.items(request, unit);
         Ordered<ContainerSpec> containers = Spec.containers(request, unit);
 
         List<ResultIssue> issues = new ArrayList<>();
-        Object validated = Lattice.materialize(request, result, items, containers, clearance, issues);
+        Object validated = Lattice.materialize(coordinatesRequired, result, items, containers, clearance, issues);
         Accounting.checkStructure(validated, issues);
         Facts.checkAlgorithmMetrics(validated, issues);
         Facts.checkEffortBudget(request, validated, issues);
@@ -74,7 +75,8 @@ public final class ResultValidator {
         ObjectiveCheck.checkFixedPlacements(request, validated, unit, issues);
         ObjectiveCheck.checkGroups(request, validated, issues);
         ObjectiveCheck.checkSolverSelection(request, validated, issues);
-        ObjectiveCheck.check(request, validated, context, fabricated, issues);
+        List<BigInteger> score = ObjectiveCheck.check(request, validated, context, fabricated, issues);
+        Bound.check(request, validated, items, containers, score, issues);
         return List.copyOf(issues);
     }
 

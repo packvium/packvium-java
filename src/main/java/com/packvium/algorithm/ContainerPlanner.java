@@ -174,8 +174,8 @@ final class ContainerPlanner {
             }
         }
         List<UnpackedItem> unpacked = reasons.explainAll(remaining, containers, reached, packed, config);
-        // Optimality may be claimed only when an exhaustive search filled a single container, the
-        // cheapest, since containers are tried in cost order.
+        // The exhaustive flag is a hint for extension scorers, not a proof: a result's optimal
+        // status comes only from attaining the request's lower bound (Packer).
         boolean proven = exhaustive && !reached && unpacked.isEmpty() && packed.size() == 1;
         return new Outcome(packed, unpacked, proven, reached, dominantLattice);
     }

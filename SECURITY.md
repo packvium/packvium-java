@@ -29,8 +29,8 @@ The realistic risks are therefore about untrusted **input**:
   permissive solver profile can consume substantial CPU and memory. If you accept requests
   from untrusted callers, set `time_limit_ms` and an `effort_budget`, cap item quantities and
   container inventory, and run the call where you can bound memory. The deadline is honoured
-  by the search, but a single enormous request can still allocate a lot before the first
-  check.
+  by the search, and under an effort budget it stays the request's fuse, but a single enormous
+  request can still allocate a lot before the first check.
 - **Integer magnitude.** Dimensions and weights become exact 64-bit integer ticks (16 000 per
   millimetre). A value too large for 64 bits is refused rather than allowed to overflow, but
   large values within range still cost time and memory. Validate dimensions against a sane

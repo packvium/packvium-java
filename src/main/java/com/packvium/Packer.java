@@ -3,6 +3,7 @@ package com.packvium;
 import com.packvium.algorithm.Deadline;
 import com.packvium.algorithm.FixedLoad;
 import com.packvium.algorithm.FixedPlacementAdmission;
+import com.packvium.algorithm.ObjectiveBounds;
 import com.packvium.algorithm.PortfolioRun;
 import com.packvium.algorithm.RawSolution;
 import com.packvium.algorithm.SolverOrchestrator;
@@ -31,6 +32,7 @@ import com.packvium.validation.ValidationIssue;
 import com.packvium.validation.ValidationReport;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongSupplier;
 
@@ -81,6 +83,10 @@ public final class Packer {
         LandedCostSolutionScorer.requirePriceableObjective(config, request.containers());
         FixedLoad fixed = FixedPlacementAdmission.admit(request, config.minimumSupportRatio(), config.clearance(),
                 config.maxContainers());
+        // Once per pack, from the request alone and before the first solver runs, so that the
+        // bound never depends on which solver won, how many starts ran or how much of the
+        // deadline was left.
+        Optional<long[]> objectiveBound = objectiveBound(request);
         Deadline deadline = Deadline.ofMilliseconds(config.timeLimitMs(), clock);
         SolverOrchestrator orchestrator = new SolverOrchestrator(extensions.placementConstraints(),
                 extensions.itemOrderStrategies(), extensions.solvers(), extensions.candidateScorer(),
@@ -90,7 +96,7 @@ public final class Packer {
         SolutionScorer scorer = solutionScorer.orElseGet(() -> ObjectiveRegistry.resolve(config.objective(), config));
         List<PackingResult> ranked = new ArrayList<>();
         for (RawSolution raw : portfolio.solutions()) {
-            ranked.add(rank(raw, request, portfolio.starts(), scorer, deadline));
+            ranked.add(rank(raw, request, portfolio.starts(), scorer, deadline, objectiveBound));
         }
         ranked = StableSorter.sortBy(ranked, result -> SortKey.of(
                 result.status() == PackingStatus.INVALID_RESULT ? 1L : 0L,
@@ -108,8 +114,20 @@ public final class Packer {
         return best.withAlternatives(alternatives);
     }
 
+    /**
+     * The request's lower bound in the objective's score order, or empty. Over every instance,
+     * fixed placements included. A custom solution scorer ranks by positions the bound knows
+     * nothing about, so it gets none.
+     */
+    private Optional<long[]> objectiveBound(PackingRequest request) {
+        if (solutionScorer.isPresent()) {
+            return Optional.empty();
+        }
+        return ObjectiveBounds.forRequest(request.instances(), request.containers(), config.objective());
+    }
+
     private PackingResult rank(RawSolution raw, PackingRequest request, List<StartRecord> records,
-            SolutionScorer scorer, Deadline deadline) {
+            SolutionScorer scorer, Deadline deadline, Optional<long[]> objectiveBound) {
         List<Long> score = scorer.score(raw).components();
         PackingStatus status = status(raw);
         List<String> warnings = new ArrayList<>();
@@ -133,8 +151,27 @@ public final class Packer {
         AlgorithmReport report = new AlgorithmReport(config.profile().wireName(), raw.solverName(),
                 deadline.elapsedMs(), config.seed(), aggregateTimedOut, raw.effortLimitReached(),
                 raw.stats().candidatesEvaluated, raw.stats().placementsAttempted, raw.stats().metrics());
+        Map<String, Object> optimality = statedOptimality(status, score, objectiveBound);
+        // Attainment is the only route to optimal: a complete result whose score meets the bound on
+        // every position is proven, and nothing else is -- an exhausted candidate set covers only
+        // the points it generated.
+        if (raw.unpacked().isEmpty() && optimality.containsKey("lower_bound") && !optimality.containsKey("gap_key")) {
+            status = PackingStatus.OPTIMAL;
+        }
         return PackingResult.of(status, raw.containers(), raw.unpacked(), report, score, warnings, termination,
-                config.objective());
+                config.objective(), optimality);
+    }
+
+    /**
+     * The fields one ranked result's optimality fact states against the request's bound; none for
+     * an invalid result or wherever the bound does not speak for the result.
+     */
+    private static Map<String, Object> statedOptimality(PackingStatus status, List<Long> score,
+            Optional<long[]> objectiveBound) {
+        if (objectiveBound.isEmpty() || status == PackingStatus.INVALID_RESULT) {
+            return Map.of();
+        }
+        return ObjectiveBounds.statement(score, objectiveBound.get()).orElse(Map.of());
     }
 
     /**
@@ -166,7 +203,7 @@ public final class Packer {
         if (!raw.unpacked().isEmpty()) {
             return raw.timeLimitReached() ? PackingStatus.TIME_LIMIT : PackingStatus.BEST_FOUND;
         }
-        return raw.exhaustive() ? PackingStatus.OPTIMAL : PackingStatus.FEASIBLE;
+        return PackingStatus.FEASIBLE;
     }
 
     /**

@@ -53,7 +53,7 @@ class ResultValidationCorpusTest {
                 ((List<?>) issues).forEach(issue -> raised.add((String) ((Map<?, ?>) issue).get("code")));
             }
         }
-        assertEquals(76, raised.size(), raised.toString());
+        assertEquals(80, raised.size(), raised.toString());
     }
 
     private static List<?> corpus() throws IOException {

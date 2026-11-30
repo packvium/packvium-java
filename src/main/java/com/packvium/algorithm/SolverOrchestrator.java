@@ -30,16 +30,11 @@ import java.util.TreeSet;
 
 /**
  * Runs the portfolio: every solver over every distinct item order, each start on its own slice
- * of the deadline, sequentially and in a fixed order, so the ranked answer never depends on
- * scheduling.
+ * of the deadline (under an effort budget, on all of what is left), sequentially and in a fixed
+ * order, so the ranked answer never depends on scheduling.
  */
 public final class SolverOrchestrator {
     private static final String NEIGHBORHOOD = "neighborhood:";
-    /**
-     * Lattice nodes the block start added to {@code fast} and {@code balanced} may enumerate per
-     * mode -- the bound {@code quality} gives the same solver through containerPlanNodeLimit.
-     */
-    private static final long BLOCK_START_NODE_LIMIT = 100_000;
     /** Beam width and candidates per item for the beam refinement of a winning late-type order. */
     private static final long LATE_TYPE_REFINEMENT_WIDTH = 4;
     private static final Set<String> SOLVER_NAMES = new LinkedHashSet<>(
@@ -144,13 +139,15 @@ public final class SolverOrchestrator {
                 start = staged.get();
             }
             SearchStats stats = new SearchStats();
-            Deadline slice = deadline.slice(starts.size() - position);
-            slice = effortBudget.isPresent() ? slice.withEffort(effortBudget.get(), stats) : slice;
+            Deadline slice = startBudget(deadline, effortBudget, stats, starts.size() - position);
             PackingConfig startConfig = startConfig(start.orderName(), config);
             ContainerPlanner.Outcome outcome = acrossContainers(start.solver(), start.order(), containers, startConfig,
                     stats, slice, preloaded);
-            boolean effortReached = slice.effortExceeded();
-            boolean wallReached = outcome.reached() && slice.remainingNs() <= 0;
+            // At most one limit is named, and only for a start that was cut: the effort budget only
+            // when a poll found it spent and the search stopped there, not when a finished start
+            // used exactly its budget.
+            boolean effortReached = outcome.reached() && slice.effortStopped();
+            boolean wallReached = outcome.reached() && !effortReached && slice.remainingNs() <= 0;
             List<UnpackedItem> unpacked = effortReached ? relabelEffort(outcome.unpacked()) : outcome.unpacked();
             results.add(new RawSolution(start.id(), outcome.packed(), unpacked, stats, wallReached, effortReached,
                     outcome.proven()));
@@ -203,6 +200,20 @@ public final class SolverOrchestrator {
         base.order().stream().filter(item -> !item.item().id().equals(itemType)).forEach(order::add);
         base.order().stream().filter(item -> item.item().id().equals(itemType)).forEach(order::add);
         return Optional.of(new Start(base.solver(), base.orderName() + ":late_" + itemType, order));
+    }
+
+    /**
+     * The deadline one start runs under.
+     *
+     * <p>Without an effort budget each start gets an even share of what is left, so a slow start
+     * cannot starve the rest. Under one the clock is only the request's fuse: every start gets all
+     * that is left, and the clock stops the search only as a whole, so the portfolio-wide deadline
+     * and {@code time_limit_reached} say it did. A slice would let a start the clock cut lose
+     * quietly, making a budgeted answer depend on the machine's speed.
+     */
+    private static Deadline startBudget(Deadline deadline, Optional<EffortBudget> effortBudget, SearchStats stats,
+            long startsLeft) {
+        return effortBudget.isEmpty() ? deadline.slice(startsLeft) : deadline.withEffort(effortBudget.get(), stats);
     }
 
     private static List<UnpackedItem> relabelEffort(List<UnpackedItem> unpacked) {
@@ -296,7 +307,7 @@ public final class SolverOrchestrator {
                 : List.of(config.objective().equals("maximum_volume") ? HomogeneousBlockSolver.Mode.VOLUME
                         : HomogeneousBlockSolver.Mode.COUNT);
         HomogeneousBlockSolver solver = new HomogeneousBlockSolver(List.of(), modes,
-                Optional.of(BLOCK_START_NODE_LIMIT));
+                Optional.of(HomogeneousBlockSolver.START_NODE_LIMIT));
         if (containers.isEmpty() || !containers.stream().allMatch(container -> solver.supports(container, items,
                 config))) {
             return Optional.empty();
@@ -381,35 +392,11 @@ public final class SolverOrchestrator {
         return List.of(new ExtremePointSolver(customConstraints, scorer), new LayerSolver(customConstraints, scorer));
     }
 
-    /**
-     * The request-level lower bound, computed once at the root of an exact_small or plan-beam
-     * start, for the default objective only. Nothing downstream reads it yet.
-     */
-    private static void recordRootBound(SingleContainerSolver solver, boolean beam, List<ItemInstance> items,
-            List<Container> containers, PackingConfig config, SearchStats stats) {
-        if (stats.objectiveLowerBound().isPresent()) {
-            return;
-        }
-        if (!beam && !solver.name().equals("exact_small")) {
-            return;
-        }
-        if (!config.objective().equals("default")) {
-            return;
-        }
-        // Its unused-volume and height keys are ratios against a declared size, and a
-        // made-to-measure box has none until it is cut: the bound would not be admissible.
-        if (containers.stream().anyMatch(container -> container.madeToMeasure().isPresent())) {
-            return;
-        }
-        stats.setObjectiveLowerBound(ObjectiveBounds.compute(items, containers));
-    }
-
     private ContainerPlanner.Outcome acrossContainers(SingleContainerSolver solver, List<ItemInstance> items,
             List<Container> containers, PackingConfig config, SearchStats stats, Deadline deadline,
             List<PackedContainer> preloaded) {
         boolean beam = config.containerPlanBeamWidth() > 1
                 && customSelector.map(selector -> selector instanceof DefaultContainerSelector).orElse(true);
-        recordRootBound(solver, beam, items, containers, config, stats);
         ContainerPlanner planner = new ContainerPlanner(customSelector.orElseGet(DefaultContainerSelector::new),
                 reasons);
         ContainerPlanner.Opened opened = ContainerPlanner.openPreloaded(solver, preloaded, items, containers, config,

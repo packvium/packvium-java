@@ -50,6 +50,8 @@ class RequestObjectsCorpusTest {
     private static final String NEGATIVE_POSITION = "a Point cannot hold a negative coordinate; the measure it is "
             + "read with refuses it as negative_measure, where the JSON path names the placement";
     private static final String ENUM = "the object holds an enum constant, which cannot hold a stranger";
+    private static final String UNITS = "the request's length unit is an argument of each measure, not an object";
+    private static final String BOOLEAN = "a Java boolean holds only true or false";
 
     /** Cases with no object form: the value cannot be held, or the decoder changes it. */
     private static final Map<String, String> NOT_OBJECTS = notObjects();
@@ -65,7 +67,7 @@ class RequestObjectsCorpusTest {
             "container-ids-before-fixed-placements", CONSTRUCTOR_FIRST);
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 60;
+    private static final int SKIPPED = 86;
 
     private static Map<String, String> notObjects() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -114,6 +116,19 @@ class RequestObjectsCorpusTest {
         for (String name : List.of("output-not-object", "output-length-unit-unknown", "output-weight-unit-unknown",
                 "output-before-configuration")) {
             cases.put(name, OUTPUT);
+        }
+        // The request's length unit is an argument of each measure, not an object of its own.
+        cases.put("units-not-object", UNITS);
+        cases.put("units-list", UNITS);
+        for (String value : List.of("text", "text-true", "zero", "one", "list")) {
+            for (String name : List.of("keep-upright", "stackable", "must-be-on-floor")) {
+                cases.put("item-" + name + "-" + value, BOOLEAN);
+            }
+            cases.put("configuration-require-placement-coordinates-" + value, BOOLEAN);
+        }
+        for (String name : List.of("an-item-quantity-before-its-booleans", "item-booleans-in-schema-order",
+                "configuration-boolean-before-effort-budget", "configuration-boolean-before-items")) {
+            cases.put(name, BOOLEAN);
         }
         return cases;
     }

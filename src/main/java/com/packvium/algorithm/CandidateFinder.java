@@ -256,6 +256,14 @@ public final class CandidateFinder {
         private final PriorityQueue<Ranked> retained;
         private Candidate best;
         private long enumerated;
+        /**
+         * The counter values at which the effort budget stops this scan. The point's check alone let
+         * a point's rotations run a counter past its limit, so each counted step is compared with
+         * its ceiling first; reaching one stops the scan through the same check, which records the
+         * stop.
+         */
+        private final long attemptCeiling;
+        private final long candidateCeiling;
 
         Scan(ContainerState state, ItemInstance item, PackingConfig config, List<PlacementConstraint> constraints,
                 SearchStats stats, Deadline deadline, CandidateScorer scorer, Optional<Integer> max,
@@ -266,6 +274,9 @@ public final class CandidateFinder {
             this.config = config;
             this.stats = stats;
             this.deadline = deadline;
+            long[] ceilings = deadline.placementCeilings(stats);
+            this.attemptCeiling = ceilings[0];
+            this.candidateCeiling = ceilings[1];
             this.scorer = scorer;
             this.max = max;
             this.retained = max.isPresent() && max.get() > 1 ? new PriorityQueue<>(max.get(), WORST_FIRST) : null;
@@ -308,6 +319,9 @@ public final class CandidateFinder {
             stats.candidatePointsConsidered++;
             var inner = state.container.innerDimensions();
             for (Form form : forms) {
+                if (stats.placementsAttempted >= attemptCeiling) {
+                    deadline.check();
+                }
                 stats.placementsAttempted++;
                 long x2 = point.x() + form.dx();
                 long y2 = point.y() + form.dy();
@@ -329,6 +343,9 @@ public final class CandidateFinder {
                 SortKey score = scorer.score(state, point, form.envelope());
                 if (reserveCheck && exceedsReserve(tentative.orElseGet(() -> placementAt(position, point, form)))) {
                     continue;
+                }
+                if (stats.candidatesEvaluated >= candidateCeiling) {
+                    deadline.check();
                 }
                 stats.candidatesEvaluated++;
                 // Selection follows every predicate and scorer call, so extensions and effort

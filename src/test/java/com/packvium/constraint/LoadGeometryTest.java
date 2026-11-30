@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.packvium.constraint.internal.AxleTotals;
 import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
 import com.packvium.domain.Axle;
@@ -96,6 +97,18 @@ class LoadGeometryTest {
         assertEquals(BigInteger.valueOf(-1_015_434), reactions.rearNumerator());
         assertEquals(Optional.empty(), AxleLoad.exceeded(axles, units(), 700, 10_000));
         assertEquals(List.of(6569L, 11_793L), AxleLoad.axleBalancedOrigins(axles, units(), 700, 10_000, 3001, 77));
+    }
+
+    /** The axle rule's per-candidate step: one more box added to a scene's sums is the scene summed with it. */
+    @Test
+    void axleTotalsAddACandidateAsTheWholeSumWould() {
+        List<LoadUnit> scene = units().subList(0, units().size() - 1);
+        LoadUnit candidate = units().get(units().size() - 1);
+        AxleTotals incremental = AxleTotals.ofUnits(scene, 700, 10_000).plus(candidate.box(), candidate.weightTicks());
+        assertEquals(AxleTotals.ofUnits(units(), 700, 10_000), incremental);
+        AxlePair axles = new AxlePair(new Axle(new Length(1000), Optional.of(new Weight(5000))),
+                new Axle(new Length(9000), Optional.of(new Weight(4000))));
+        assertEquals(AxleLoad.reactions(axles, units(), 700, 10_000), incremental.reactions(axles));
     }
 
     @Test

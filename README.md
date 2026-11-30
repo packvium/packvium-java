@@ -18,9 +18,10 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.7.0.** This release corresponds to Packvium 1.7.0 in the other languages.
-> Field names, status codes and the objective vector stay the same for all of 1.x, so a
-> later 1.x release can replace any earlier one without code changes.
+> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages.
+> Field names, status codes and the objective vector stay the same for all of 1.x. A release
+> can still change what an answer reports -- 1.8.0 reports `optimal` for every result that
+> attains its lower bound -- so read the [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -29,6 +30,7 @@ that package.
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
 - [Validating a result](#validating-a-result)
+- [The lower bound and the gap](#the-lower-bound-and-the-gap)
 - [Constraints and objectives](#constraints-and-objectives)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
 - [Nested packing](#nested-packing)
@@ -55,20 +57,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.7.0</version>
+    <version>1.8.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.7.0")
+implementation("com.packvium:packvium:1.8.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.7.0'
+implementation 'com.packvium:packvium:1.8.0'
 ```
 
 The jar has no dependencies of its own.
@@ -168,7 +170,7 @@ Object request = JsonReader.parse("""
                          "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
         """);
 Map<String, Object> result = RequestPacker.pack(request);
-System.out.println(result.get("status"));         // feasible
+System.out.println(result.get("status"));         // optimal -- eight cubes fill the carton exactly
 System.out.println(JsonWriter.write(result));      // the full result document
 ```
 
@@ -207,7 +209,11 @@ rotation code, a `shape_type`, a `ground_contact_rule`, a `solvers` entry, and a
 dimensional-weight unit (the output units are `mm`, `cm`, `m`, `in`, `ft` and `mg`, `g`, `kg`,
 `oz`, `lb`). A `nesting_height` not below the item's own height is `invalid_value` at its
 pointer. A fractional float or a boolean is never a measure, bare or as an object's `value`:
-send `"160.5"` as a string. Without an `output` block the result is written in the request's
+send `"160.5"` as a string. A boolean field (`keep_upright`, `stackable`, `must_be_on_floor`,
+`configuration.require_placement_coordinates`) takes only `true`, `false` or `null`: `"no"`, `0`
+or `1` is `wrong_type` at its pointer, `must be a boolean`, never read as yes or no. A `null`
+`units.length`, `output.length_unit` or `output.weight_unit` means its default; `units` that is
+not an object is `wrong_type`, and a `units.length` outside the length units is `invalid_unit`. Without an `output` block the result is written in the request's
 own `units.length`, spelt as its output code, so `"Inches"` writes `in`.
 
 ```java
@@ -266,6 +272,55 @@ try {
 It also takes the two documents as JSON text. A result that breaks the contract's shape is
 refused with `MalformedResult`: kind `CONTRACT` when the contract names the refusal (`result is
 missing 'score'`), `SHAPE` when the documents cannot be read the way the contract reads them.
+
+## The lower bound and the gap
+
+Under the `default` and `lowest_cost` objectives every result, and each of its `alternatives`,
+says how far its `score` can be from the best the request admits. `optimality` carries:
+
+- `lower_bound`: a lower bound on `score`, in the result's own score order, through the first
+  position the result misses -- all five positions when it misses none. Every packing the
+  request admits scores at or above it, position by position.
+- `gap_key`: that first missed position, absent when the result attains every position.
+- `absolute_gap`: `score[gap_key] - lower_bound[gap_key]`.
+- `relative_gap`: `{"numerator": absolute_gap, "denominator": lower_bound[gap_key]}`, unreduced,
+  and absent when that bound is zero, where no ratio exists.
+
+The bound is computed once per pack from the request alone -- every instance it declares, fixed
+placements included -- before the first solver runs, so it never depends on which solver won,
+how many starts ran or how much of the time limit was left. It relaxes the geometry away
+entirely, which is what makes attaining it a proof: a complete result that meets the bound on
+every position is `optimal`, with `optimality.code` `proven_optimal`, for its objective and the
+rules this library models. Attainment is the only route to `optimal`; an exhaustive `exact_small`
+search alone no longer claims it. Where the bound is missed, the gap is an upper limit on what a
+longer search could gain, not a promise that the gain exists.
+
+The fields are withheld, and the pack is answered as before, for any other objective, a custom
+`SolutionScorer`, a request with a `made_to_measure` container, a request whose sums pass the
+declared ceiling (10^30), an `invalid_result`, and a gap past 2^53 - 1. A result without
+`lower_bound` makes no statement either way. `ResultValidator` recomputes the bound with its own
+copy of the formulas and reports `optimality_bound_mismatch`, `optimality_gap_mismatch`,
+`score_below_bound` and `unproven_optimality_claim`.
+
+```java
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.Map;
+
+Map<String, Object> packed = RequestPacker.pack(JsonReader.parse("""
+        {"configuration": {"solver_profile": "balanced", "time_limit_ms": 60000},
+         "items": [{"id": "book", "quantity": 4,
+                    "dimensions": {"length": "210", "width": "140", "height": "30"}}],
+         "containers": [{"id": "box",
+                         "inner_dimensions": {"length": "400", "width": "300", "height": "250"}}]}
+        """));
+Map<?, ?> optimality = (Map<?, ?>) packed.get("optimality");
+System.out.println(packed.get("status"));             // feasible
+System.out.println(packed.get("score"));              // [0, 1, 0, 882400, 840000]
+System.out.println(optimality.get("lower_bound"));    // [0, 1, 0, 882400, 117600]
+System.out.println(optimality.get("gap_key"));        // 4 -- the stack height is what is missed
+System.out.println(optimality.get("absolute_gap"));   // 722400
+```
 
 ## Constraints and objectives
 
@@ -756,7 +811,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.7.0.jar examples/Objectives.java
+java -cp target/packvium-1.8.0.jar examples/Objectives.java
 ```
 
 ## Command line
@@ -767,7 +822,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.7.0.jar
+  | java -jar target/packvium-1.8.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -790,6 +845,9 @@ exits with status 2.
 The same input gives the same output, every time, on every machine. The multi-start search
 draws from its own generator seeded by the request's `seed`, no hash order reaches a result,
 and the only effect of the clock is the time limit you set: a solve that hits it stops early and says so in its result.
+Under an `effort_budget` the clock is only the request's fuse: every start may use all of what is
+left, the budget stops the search at a count of work, and `effort_limit_reached` says the budget
+refused work still pending -- a start that finishes on exactly its budget is `complete`.
 Give the limit generous headroom when you need an answer that does not depend on how busy
 the machine is; the examples use 60 seconds for that reason. Commerce, execution plans,
 operational artifacts, scenario comparison and holdout replay read no clock at all.
@@ -816,8 +874,8 @@ any engine yet. A request that sets it is refused with `unsupported_feature`.
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.7.0
-corresponds to Packvium 1.7.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.8.0
+corresponds to Packvium 1.8.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

@@ -70,6 +70,11 @@ public final class MaximalSpaceSolver implements SingleContainerSolver {
             boolean placed = true;
             try {
                 for (ItemInstance item : batch) {
+                    // An item past a full container reaches no check of its own, so a spent budget
+                    // is checked before its node is counted.
+                    if (deadline.effortStops()) {
+                        throw new TimeLimitReached("effort budget spent");
+                    }
                     stats.searchNodesExpanded++;
                     Optional<Candidate> chosen = choose(state, spaces, item, config, active, stats, deadline);
                     if (chosen.isEmpty()) {
@@ -183,19 +188,17 @@ public final class MaximalSpaceSolver implements SingleContainerSolver {
     }
 
     /**
-     * Whether another extent contains {@code extents[index]}, for extents ordered by origin z. A
-     * container starts at or below what it contains, so the scan stops at the first extent that
-     * starts higher: O(prefix) instead of O(s), with no index to build.
+     * Whether another extent contains {@code extents[index]}, for extents ordered by
+     * {@code (z1, y1, x1, -volume)}. A containing extent starts at or before this one on every axis
+     * and, when the origins match, has strictly larger volume, so it always sits at a lower
+     * position: O(index), with no index to build.
      */
     private static boolean isContained(long[][] extents, int index) {
         long[] mine = extents[index];
-        for (int other = 0; other < extents.length; other++) {
+        for (int other = 0; other < index; other++) {
             long[] extent = extents[other];
-            if (extent[2] > mine[2]) {
-                return false;
-            }
-            if (other != index && extent[0] <= mine[0] && extent[1] <= mine[1] && mine[3] <= extent[3]
-                    && mine[4] <= extent[4] && mine[5] <= extent[5]) {
+            if (extent[3] >= mine[3] && extent[4] >= mine[4] && extent[5] >= mine[5] && extent[0] <= mine[0]
+                    && extent[1] <= mine[1]) {
                 return true;
             }
         }

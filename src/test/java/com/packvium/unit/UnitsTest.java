@@ -3,6 +3,7 @@ package com.packvium.unit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.packvium.support.ObjectRefusal;
 import com.packvium.support.Rational;
 import com.packvium.support.RationalParser;
 import java.math.BigDecimal;
@@ -14,6 +15,16 @@ import org.junit.jupiter.api.Test;
 
 /** Expected values were produced by the Python reference engine at tag v1.0.0. */
 class UnitsTest {
+    /** A null unit is no code at all: an unknown unit, as the JSON path refuses it, not a crash. */
+    @Test
+    void aNullUnitIsAnUnknownUnit() {
+        ObjectRefusal length = assertThrows(ObjectRefusal.class, () -> Length.of(1L, null, Rounding.NEAREST));
+        assertEquals(List.of("invalid_unit", "unsupported length unit: None"),
+                List.of(length.reason(), length.getMessage()));
+        ObjectRefusal weight = assertThrows(ObjectRefusal.class, () -> Weight.of(1L, null, Rounding.NEAREST));
+        assertEquals("invalid_unit", weight.reason());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "12 3/8 in|NEAREST|5029200",

@@ -1,0 +1,22 @@
+{
+  "units": {"length": "mm"},
+  "configuration": {
+    "solver_profile": "fast",
+    "time_limit_ms": 300000,
+    "solvers": [
+      "homogeneous_blocks"
+    ],
+    "effort_budget": {
+      "max_candidates_evaluated": 1000000,
+      "max_placement_attempts": 1000000,
+      "max_search_nodes": 1000000
+    }
+  },
+  "items": [
+    {"id": "large", "quantity": 8, "dimensions": {"length": "100", "width": "100", "height": "100"}},
+    {"id": "small", "quantity": 20, "dimensions": {"length": "60", "width": "50", "height": "40"}}
+  ],
+  "containers": [
+    {"id": "carton", "quantity": 1, "inner_dimensions": {"length": "300", "width": "200", "height": "200"}}
+  ]
+}

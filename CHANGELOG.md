@@ -4,6 +4,70 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0]
+
+Corresponds to Packvium 1.8.0. Python, PHP, Java, .NET and Go return identical results at the
+same version; Rust and JavaScript return a valid answer at or above the objective floor. The
+result gains `optimality.lower_bound` and the gap; no request field changes. Check the behaviour
+changes under *Changed*.
+
+### Added
+
+- **The optimality lower bound and the gap.** Under the `default` and `lowest_cost` objectives,
+  each result and each entry in `alternatives` carries `optimality.lower_bound`, in the result's
+  own score order, through the first position the result misses, and on that position
+  `gap_key`, `absolute_gap` and an unreduced `relative_gap` (absent where that bound is zero). A
+  bound without a gap proves that no packing obeying the request's rules scores better on that
+  objective. The bound is computed once per pack from the request alone, over every instance,
+  fixed placements included, before the first solver runs, in O(n log n + c log c) for n
+  instances and c container types. It is withheld, and the pack still answers, for any other
+  objective, a custom `SolutionScorer`, a `made_to_measure` container, or a request whose sums
+  pass the declared ceiling. In the typed API the fields are the attributes of
+  `PackingResult.optimality()`.
+- **`ResultValidator` checks the bound.** It recomputes the lower bound from the request with
+  its own copy of the formulas and reports `optimality_bound_mismatch`,
+  `optimality_gap_mismatch`, `score_below_bound` and `unproven_optimality_claim`. A result
+  without `lower_bound` stays valid.
+
+### Changed
+
+- **`optimal` comes only from attaining the bound.** A complete result whose score attains its
+  `lower_bound` now reports `status: optimal` and `optimality.code: proven_optimal` where 1.7.0
+  reported `feasible` / `not_proven`; an exhaustive `exact_small` search alone no longer makes a
+  result `optimal`, and `RawSolution.exhaustive` is only a hint for custom scorers. **A consumer
+  that treats only `feasible` as success must also accept `optimal`.** `ResultValidator` accepts
+  `status: optimal` only for a complete result that attains the recomputed bound.
+- **An effort budget names a stop and no longer slices the clock.** `effort_limit_reached`, the
+  `effort_limit` termination code and a start's `truncated` now mean the budget refused work the
+  search still had: a start that finishes on exactly its budget is `complete`, and no
+  `algorithm.metrics` counter ends above its limit. Under an `effort_budget` every start may use
+  all of what is left of `time_limit_ms`, which is only the request's fuse: when it fires it
+  sets `time_limit_reached` for the whole portfolio. Read `termination.any_start_truncated` when
+  an answer must not depend on the budget.
+- **A boolean request field takes only `true`, `false` or `null`.** `keep_upright`, `stackable`,
+  `must_be_on_floor` and `configuration.require_placement_coordinates` with any other value are
+  refused as `invalid_request` / `wrong_type`, `must be a boolean`, at their JSON Pointer.
+  `ResultValidator` refuses such a request as `MalformedResult` (`CONTRACT`) naming the field,
+  and reads `null` as the default.
+- **Null units are the default.** `units.length: null` is millimetres (1.7.0 refused it), and
+  `output.length_unit: null` and `output.weight_unit: null` are the defaults. A non-object
+  `units` is `wrong_type` and a `units.length` outside its list is `invalid_unit`, also in
+  `Locks.resolveWithLocks`, before any item is read. `ResultValidator` reads `units: null` and
+  `units.length: null` as millimetres, and refuses a non-object `units` or an unknown
+  `units.length` as `CONTRACT`. A null unit given to `Length` or `Weight` is refused as
+  `invalid_unit` rather than failing.
+- The two-axle check sums the placed load once per search state and adds each candidate with
+  constant exact arithmetic, instead of rebuilding and re-summing the load per candidate.
+  Answers and counters are unchanged.
+
+### Fixed
+
+- **`solvers: ["homogeneous_blocks"]` packs under `fast` and `balanced`.** The named solver read
+  those profiles' node limit of one and stopped before its first block, placing nothing; it now
+  carries the 100 000-node bound the added block start already had. A
+  `container_plan_node_limit` stop is no longer reported as `time_limit`: only the deadline or
+  the effort budget marks a block answer as stopped.
+
 ## [1.7.0]
 
 Corresponds to Packvium 1.7.0. Python, PHP, Java, .NET and Go return identical results at the

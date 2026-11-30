@@ -14,6 +14,7 @@ import com.packvium.domain.Item;
 import com.packvium.domain.PackingRequest;
 import com.packvium.domain.ShapeType;
 import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
 import com.packvium.unit.Length;
 import com.packvium.unit.Rounding;
 import com.packvium.unit.Weight;
@@ -59,6 +60,87 @@ class ObjectiveBoundsTest {
     }
 
     @Test
+    void anAttainedScoreStatesTheWholeBoundAndNoGap() {
+        assertEquals(Map.of("lower_bound", List.of(0L, 1L, 0L, 5L, 7L)),
+                ObjectiveBounds.statement(List.of(0L, 1L, 0L, 5L, 7L), new long[] {0, 1, 0, 5, 7}).orElseThrow());
+    }
+
+    @Test
+    void aMissedPositionEndsThePrefixAndCarriesTheUnreducedGap() {
+        Map<String, Object> stated = ObjectiveBounds.statement(List.of(0L, 2L, 9L, 9L, 9L),
+                new long[] {0, 1, 0, 5, 7}).orElseThrow();
+        assertEquals(List.of(0L, 1L), stated.get("lower_bound"));
+        assertEquals(1L, stated.get("gap_key"));
+        assertEquals(1L, stated.get("absolute_gap"));
+        assertEquals(Map.of("numerator", 1L, "denominator", 1L), stated.get("relative_gap"));
+    }
+
+    @Test
+    void aGapOverAZeroBoundHasNoRelativeGap() {
+        Map<String, Object> stated = ObjectiveBounds.statement(List.of(3L, 1L, 0L, 0L, 0L),
+                new long[] {0, 1, 0, 0, 0}).orElseThrow();
+        assertEquals(0L, stated.get("gap_key"));
+        assertEquals(false, stated.containsKey("relative_gap"));
+    }
+
+    @Test
+    void aScoreBelowItsBoundStatesNothing() {
+        assertTrue(ObjectiveBounds.statement(List.of(0L, 0L, 0L, 0L, 0L), new long[] {0, 1, 0, 0, 0}).isEmpty());
+    }
+
+    @Test
+    void lowestCostReadsTheCostBoundAheadOfTheCount() {
+        long[] defaultOrder = bounds(List.of(CUBES), List.of(SMALL, TALL));
+        long[] lowestCost = ObjectiveBounds.forRequest(new PackingRequest(List.of(CUBES), List.of(SMALL, TALL))
+                .instances(), List.of(SMALL, TALL), "lowest_cost").orElseThrow();
+        assertArrayEquals(new long[] {defaultOrder[0], defaultOrder[2], defaultOrder[1], defaultOrder[3],
+            defaultOrder[4]}, lowestCost);
+    }
+
+    @Test
+    void anObjectiveWithoutABoundStatesNone() {
+        assertTrue(ObjectiveBounds.forRequest(new PackingRequest(List.of(CUBES), List.of(SMALL)).instances(),
+                List.of(SMALL), "maximum_value").isEmpty());
+    }
+
+    @Test
+    void aRequestPastTheCeilingIsAnsweredWithoutABound() {
+        // 2^100 cubic ticks is past the 10^30 the bound path declares.
+        Item huge = Item.builder("H", Dimensions.ofTicks(1L << 40, 1L << 20, 1L << 40)).build();
+        Container room = Container.builder("R", Dimensions.ofTicks(1L << 40, 1L << 20, 1L << 40)).build();
+        assertTrue(ObjectiveBounds.forRequest(new PackingRequest(List.of(huge), List.of(room)).instances(),
+                List.of(room), "default").isEmpty());
+    }
+
+    /** Eight cubes fill the box exactly: the score attains the bound, the one route to optimal. */
+    @Test
+    void aResultThatAttainsItsBoundIsOptimal() {
+        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(eightCubes("default")));
+        assertEquals("optimal", result.get("status"));
+        Map<?, ?> optimality = (Map<?, ?>) result.get("optimality");
+        assertEquals("proven_optimal", optimality.get("code"));
+        assertEquals(result.get("score"), optimality.get("lower_bound"));
+        assertEquals(false, optimality.containsKey("gap_key"));
+    }
+
+    @Test
+    void anObjectiveTheBoundDoesNotCoverIsAnsweredWithoutOne() {
+        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(eightCubes("maximum_value")));
+        assertEquals("feasible", result.get("status"));
+        assertEquals(Map.of("code", "not_proven"), result.get("optimality"));
+    }
+
+    private static String eightCubes(String objective) {
+        return """
+                {"configuration": {"objective": "%s"},
+                 "items": [{"id": "cube", "quantity": 8, "value": 1,
+                            "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+                 "containers": [{"id": "box",
+                                 "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+                """.formatted(objective);
+    }
+
+    @Test
     void refusesASumPastTheDeclaredCeiling() {
         BoundOverflowException refusal = assertThrows(BoundOverflowException.class, () -> ObjectiveBounds.fromNormalised(
                 List.of(instance("2000000000000000000000000000000")), List.of(container("1000", Optional.empty(), 1))));
@@ -100,31 +182,69 @@ class ObjectiveBoundsTest {
         int checked = 0;
         for (Object raw : (List<?>) document.get("cases")) {
             Map<?, ?> scenario = (Map<?, ?>) raw;
-            List<NormalisedInstance> instances = new ArrayList<>();
-            for (Object entry : (List<?>) scenario.get("instances")) {
-                Map<?, ?> instance = (Map<?, ?>) entry;
-                instances.add(new NormalisedInstance(new BigInteger((String) instance.get("volume")),
-                        (Long) instance.get("weight"), (Boolean) instance.get("shrinks")));
-            }
-            List<NormalisedContainer> containers = new ArrayList<>();
-            for (Object entry : (List<?>) scenario.get("containers")) {
-                Map<?, ?> container = (Map<?, ?>) entry;
-                containers.add(new NormalisedContainer(
-                        new BigInteger((String) container.get("usable")),
-                        new BigInteger((String) container.get("inner")),
-                        (Long) container.get("base_area"),
-                        (Long) container.get("height"),
-                        optionalLong(container.get("payload")),
-                        optionalLong(container.get("max_items")),
-                        optionalLong(container.get("quantity")),
-                        (Long) container.get("cost_minor")));
-            }
             long[] expected = ((List<?>) scenario.get("bounds")).stream().mapToLong(value -> (Long) value).toArray();
-            assertArrayEquals(expected, ObjectiveBounds.fromNormalised(instances, containers),
+            assertArrayEquals(expected, ObjectiveBounds.fromNormalised(instances(scenario), containers(scenario)),
                     String.valueOf(scenario.get("fixture")));
             checked++;
         }
         assertTrue(checked > 0);
+    }
+
+    /**
+     * The edges the tag writes from its oracle: a fixed placement counts as part of the request,
+     * and every edge of the one refusal predicate, where null bounds mean the engine must refuse.
+     * Runs when {@code PACKVIUM_TAG_ROOT} names a checkout at v1.8.0 or later.
+     */
+    @Test
+    void matchesTheSharedRefusalEdges() throws IOException {
+        String root = System.getenv("PACKVIUM_TAG_ROOT");
+        assumeTrue(root != null, "PACKVIUM_TAG_ROOT not set");
+        Path bounds = Path.of(root, "conformance", "scene", "objective-bounds.json");
+        assumeTrue(Files.exists(bounds), "no objective-bounds data at the tag");
+        Map<?, ?> document = (Map<?, ?>) JsonReader.parse(Files.readString(bounds, StandardCharsets.UTF_8));
+        assumeTrue(document.get("edges") != null, "no refusal edges before v1.8.0");
+        int checked = 0;
+        for (Object raw : (List<?>) document.get("edges")) {
+            Map<?, ?> edge = (Map<?, ?>) raw;
+            String name = String.valueOf(edge.get("name"));
+            if (edge.get("bounds") == null) {
+                assertThrows(BoundOverflowException.class,
+                        () -> ObjectiveBounds.fromNormalised(instances(edge), containers(edge)), name);
+            } else {
+                long[] expected = ((List<?>) edge.get("bounds")).stream().mapToLong(value -> (Long) value).toArray();
+                assertArrayEquals(expected, ObjectiveBounds.fromNormalised(instances(edge), containers(edge)), name);
+            }
+            checked++;
+        }
+        assertTrue(checked > 0);
+    }
+
+    /** A scene entry's instances; a fixed one is an instance like any other. */
+    private static List<NormalisedInstance> instances(Map<?, ?> scenario) {
+        List<NormalisedInstance> instances = new ArrayList<>();
+        for (Object entry : (List<?>) scenario.get("instances")) {
+            Map<?, ?> instance = (Map<?, ?>) entry;
+            instances.add(new NormalisedInstance(new BigInteger((String) instance.get("volume")),
+                    (Long) instance.get("weight"), (Boolean) instance.get("shrinks")));
+        }
+        return instances;
+    }
+
+    private static List<NormalisedContainer> containers(Map<?, ?> scenario) {
+        List<NormalisedContainer> containers = new ArrayList<>();
+        for (Object entry : (List<?>) scenario.get("containers")) {
+            Map<?, ?> container = (Map<?, ?>) entry;
+            containers.add(new NormalisedContainer(
+                    new BigInteger((String) container.get("usable")),
+                    new BigInteger((String) container.get("inner")),
+                    (Long) container.get("base_area"),
+                    (Long) container.get("height"),
+                    optionalLong(container.get("payload")),
+                    optionalLong(container.get("max_items")),
+                    optionalLong(container.get("quantity")),
+                    (Long) container.get("cost_minor")));
+        }
+        return containers;
     }
 
     private static long[] bounds(List<Item> items, List<Container> containers) {

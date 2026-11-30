@@ -1,6 +1,6 @@
 package com.packvium.constraint;
 
-import com.packvium.domain.Axle;
+import com.packvium.constraint.internal.AxleTotals;
 import com.packvium.domain.AxlePair;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -40,14 +40,7 @@ public final class AxleLoad {
      */
     public static Reactions reactions(AxlePair axles, List<LoadUnit> units, long tareWeightTicks,
             long tareDoubledCenterX) {
-        BigInteger frontX = big(axles.front().position().ticks());
-        BigInteger rearX = big(axles.rear().position().ticks());
-        BigInteger span = rearX.subtract(frontX);
-        BigInteger totalWeight = totalWeight(units, tareWeightTicks);
-        BigInteger doubledWeightedX = doubledWeightedX(units, tareWeightTicks, tareDoubledCenterX);
-        BigInteger twoTotal = TWO.multiply(totalWeight);
-        return new Reactions(TWO.multiply(span), twoTotal.multiply(rearX).subtract(doubledWeightedX),
-                doubledWeightedX.subtract(twoTotal.multiply(frontX)));
+        return AxleTotals.ofUnits(units, tareWeightTicks, tareDoubledCenterX).reactions(axles);
     }
 
     public static Optional<Violation> exceeded(AxlePair axles, List<LoadUnit> units) {
@@ -56,21 +49,7 @@ public final class AxleLoad {
 
     public static Optional<Violation> exceeded(AxlePair axles, List<LoadUnit> units, long tareWeightTicks,
             long tareDoubledCenterX) {
-        Reactions reaction = reactions(axles, units, tareWeightTicks, tareDoubledCenterX);
-        if (overLimit(axles.front(), reaction.frontNumerator(), reaction.denominator())) {
-            return Optional.of(new Violation("axle_overloaded", "front"));
-        }
-        if (overLimit(axles.rear(), reaction.rearNumerator(), reaction.denominator())) {
-            return Optional.of(new Violation("axle_overloaded", "rear"));
-        }
-        return Optional.empty();
-    }
-
-    private static boolean overLimit(Axle axle, BigInteger numerator, BigInteger denominator) {
-        if (axle.maxLoad().isEmpty() || numerator.signum() < 0) {
-            return false;
-        }
-        return numerator.compareTo(big(axle.maxLoad().get().ticks()).multiply(denominator)) > 0;
+        return AxleTotals.ofUnits(units, tareWeightTicks, tareDoubledCenterX).exceeded(axles);
     }
 
     /**
@@ -92,8 +71,9 @@ public final class AxleLoad {
         BigInteger frontX = big(axles.front().position().ticks());
         BigInteger rearX = big(axles.rear().position().ticks());
         BigInteger denominator = TWO.multiply(rearX.subtract(frontX));
-        BigInteger otherDoubledX = doubledWeightedX(otherUnits, tareWeightTicks, tareDoubledCenterX);
-        BigInteger twoTotal = TWO.multiply(totalWeight(otherUnits, tareWeightTicks).add(big(itemWeightTicks)));
+        AxleTotals others = AxleTotals.ofUnits(otherUnits, tareWeightTicks, tareDoubledCenterX);
+        BigInteger otherDoubledX = others.doubledWeightedX();
+        BigInteger twoTotal = TWO.multiply(others.weight().add(big(itemWeightTicks)));
         BigInteger itemWeight = big(itemWeightTicks);
         BigInteger itemLength = big(itemLengthTicks);
         List<Long> origins = new ArrayList<>(2);
@@ -137,24 +117,6 @@ public final class AxleLoad {
         long lowest = axles.front().maxLoad().isPresent() ? origins.get(0) : 0;
         long highest = axles.rear().maxLoad().isPresent() ? origins.get(origins.size() - 1) : lastOrigin;
         return Math.max(0, lowest) <= Math.min(lastOrigin, highest);
-    }
-
-    private static BigInteger totalWeight(List<LoadUnit> units, long tareWeightTicks) {
-        BigInteger total = big(tareWeightTicks);
-        for (LoadUnit unit : units) {
-            total = total.add(big(unit.weightTicks()));
-        }
-        return total;
-    }
-
-    private static BigInteger doubledWeightedX(List<LoadUnit> units, long tareWeightTicks, long tareDoubledCenterX) {
-        BigInteger weighted = big(tareWeightTicks).multiply(big(tareDoubledCenterX));
-        for (LoadUnit unit : units) {
-            long doubledCenterX = Math.addExact(Math.multiplyExact(2, unit.box().origin().x()),
-                    unit.box().dimensions().length().ticks());
-            weighted = weighted.add(big(unit.weightTicks()).multiply(big(doubledCenterX)));
-        }
-        return weighted;
     }
 
     /** Floor division by a strictly positive denominator. */

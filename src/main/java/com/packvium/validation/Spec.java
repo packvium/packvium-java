@@ -18,10 +18,16 @@ final class Spec {
 
     static Ordered<ItemSpec> items(Object request, String unit) {
         Ordered<ItemSpec> items = new Ordered<>();
-        for (Object raw : Json.items(Json.at(request, "items"), "request.items")) {
+        List<?> entries = Json.items(Json.at(request, "items"), "request.items");
+        for (int index = 0; index < entries.size(); index++) {
+            Object raw = entries.get(index);
+            String where = "items[" + index + "]";
+            boolean keepUpright = Json.flag(raw, "keep_upright", false, where);
+            boolean stackable = Json.flag(raw, "stackable", true, where);
+            boolean mustBeOnFloor = Json.flag(raw, "must_be_on_floor", false, where);
             Object rotations = Json.get(raw, "allowed_rotations");
             List<?> allowed = rotations == null
-                    ? (Json.truthy(Json.get(raw, "keep_upright")) ? UPRIGHT_ROTATIONS : Geometry.ORIENTATIONS)
+                    ? (keepUpright ? UPRIGHT_ROTATIONS : Geometry.ORIENTATIONS)
                     : Json.items(rotations, "allowed_rotations");
             Object id = Json.at(raw, "id");
             Object ratio = Json.get(raw, "compression_ratio");
@@ -32,8 +38,8 @@ final class Spec {
                     Units.toTicks(Json.get(raw, "weight", 0L), "g", Units.WEIGHT),
                     Json.get(raw, "quantity", 1L),
                     List.copyOf(allowed),
-                    Json.truthy(Json.get(raw, "stackable", true)),
-                    Json.truthy(Json.get(raw, "must_be_on_floor")),
+                    stackable,
+                    mustBeOnFloor,
                     measured(raw, "max_top_load", "g", Units.WEIGHT),
                     Units.ratioOf(Json.get(raw, "minimum_support_ratio", 0L)),
                     tagSet(Json.get(raw, "tags", List.of()), "tags"),

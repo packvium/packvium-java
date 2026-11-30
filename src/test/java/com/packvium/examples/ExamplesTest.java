@@ -24,7 +24,7 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * Runs every shipped example the way its Javadoc tells a reader to, and checks what it prints
  * twice: against the committed Java output, and against what the PHP or Python example of the
- * same name prints in Packvium 1.7.0.
+ * same name prints in Packvium 1.8.0.
  *
  * <p>The comparison is with PHP, the port's model, except where PHP has no such example:
  * {@code execution} continues into operator locks, {@code intelligence} and {@code rebalancing}
@@ -107,7 +107,7 @@ class ExamplesTest {
                             + " container.pallet_overhang_limit; the req",
                     "  sending one anyway: unsupported_feature: the PHP engine does not yet implement"
                             + " container.pallet_overhang_limit; the requ",
-                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.7.0.jar",
+                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.8.0.jar",
                     "the CLI takes exactly the document above:  echo '...' | php bin/packvium"),
             "errors", Map.of(
                     // The reference names its own language's base exception.
@@ -121,12 +121,12 @@ class ExamplesTest {
             "reproducibility", Map.of(
                     // Section 1 runs on a simulated clock that moves each time it is read, so
                     // its answers count clock reads. This engine reads the clock where Python
-                    // does and prints Python's two lines here; PHP's 1.6 search reads it a
+                    // does and prints Python's two lines here; PHP's search reads it a
                     // different number of times.
                     "  busy host    medium left out  6  termination time_limit   replay not_guaranteed",
                     "  busy host    large  left out  0  termination complete     replay exact",
                     "  slower host  small  left out 12  termination time_limit   replay not_guaranteed",
-                    "  slower host  large  left out  2  termination time_limit   replay not_guaranteed"),
+                    "  slower host  medium left out  6  termination time_limit   replay not_guaranteed"),
             "commerce", Map.of(
                     "   nothing matched, so the shipment is allowed with no citation: null",
                     "   nothing matched, so the shipment is allowed with no citation: NULL"));

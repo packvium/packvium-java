@@ -64,6 +64,21 @@ final class Json {
         return object.get(key);
     }
 
+    /**
+     * A field the request schema types boolean: absent or null is its default, and any other
+     * non-boolean is refused, as every engine refuses it, rather than read by truthiness.
+     */
+    static boolean flag(Object value, String key, boolean fallback, String where) {
+        Object flag = get(value, key);
+        if (flag == null) {
+            return fallback;
+        }
+        if (!(flag instanceof Boolean answer)) {
+            throw MalformedResult.contract(where + "." + key + " must be a boolean");
+        }
+        return answer;
+    }
+
     /** Something the reference iterates; only a list is admitted. */
     static List<?> items(Object value, String what) {
         if (!(value instanceof List<?> list)) {

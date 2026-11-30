@@ -69,7 +69,7 @@ public record Length(long ticks) implements Comparable<Length> {
             case "m" -> TICKS_PER_MM * 1000;
             case "in", "inch", "inches" -> TICKS_PER_INCH;
             case "ft" -> TICKS_PER_INCH * 12;
-            default -> throw new ObjectRefusal("invalid_unit", "unsupported length unit: " + unit);
+            default -> throw new ObjectRefusal("invalid_unit", "unsupported length unit: " + Text.unitName(unit));
         };
     }
 

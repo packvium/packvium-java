@@ -80,13 +80,8 @@ public final class RequestDecoder {
      * items, containers, fixed placements.
      */
     private static DecodedRequest model(Fields request) {
-        Fields units = request.child("units");
-        if (units.members().containsKey("length") && units.raw("length") == null) {
-            // The rules read a null unit as the default; the model cannot, and says so as the
-            // other ports do (the reference fails on it outside its error set).
-            throw new IllegalArgumentException("unsupported length unit: None");
-        }
-        String unit = units.text("length", "mm");
+        // A null unit is millimetres, as a null anywhere else is its default.
+        String unit = request.child("units").text("length", "mm");
         PackingConfig config = config(request.child("configuration"), unit);
         List<Map<String, Object>> references = CatalogVersions.read(request.raw("catalog_versions_used"));
         // Rules compile into the constraint pipeline rather than post-filtering a chosen answer: an
@@ -164,7 +159,8 @@ public final class RequestDecoder {
      */
     public static Map<String, Item> itemsById(Object raw) {
         Fields request = new Fields(raw, "request");
-        String unit = request.child("units").text("length", "mm");
+        // Admit the unit before reading measures, with the ordinary request's error and field.
+        String unit = RequestRules.units(request.raw("units"));
         Map<String, Item> items = new LinkedHashMap<>();
         Object entries = request.raw("items");
         if (entries == null) {

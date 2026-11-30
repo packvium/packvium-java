@@ -30,7 +30,16 @@ public final class Text {
         return lowered.toString();
     }
 
+    /**
+     * A unit code as the unit tables key it; null, which is no code at all, keys nothing, so it is
+     * refused as an unknown unit rather than failing.
+     */
     public static String unitKey(String unit) {
-        return asciiLower(trim(unit));
+        return unit == null ? "" : asciiLower(trim(unit));
+    }
+
+    /** How a refusal names a unit: Python's {@code str}, so a missing one reads {@code None}. */
+    public static String unitName(String unit) {
+        return unit == null ? "None" : unit;
     }
 }

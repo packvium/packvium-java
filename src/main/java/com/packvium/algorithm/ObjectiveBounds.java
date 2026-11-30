@@ -10,7 +10,9 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -27,13 +29,24 @@ import java.util.function.Function;
  * parts-per-million keys return to {@code long} only after the common portable-result ceiling
  * has been checked.
  *
+ * <p>What it proves. These bounds relax geometry away entirely, and that is why attaining one is a
+ * proof about the packing: every packing the request admits is a solution of the relaxation, so
+ * none scores below its optimum, and a validated packing that attains the bound is optimal among
+ * them. The proof covers only the rules this library models and only the result's own objective;
+ * where the bound is missed, the gap is an upper limit on what a longer search could gain, not a
+ * claim that the gain exists.
+ *
+ * <p>Which instances, and when. The bound is a property of the request: {@code Packer} computes it
+ * once per pack through {@link #forRequest}, over every instance the request declares -- fixed
+ * placements included -- before the first solver runs, so it never depends on which solver won,
+ * how many starts ran or how much of the deadline was left.
+ *
  * <p>Complexity. {@code O(n log n + c log c)} time and {@code O(n + c)} space for {@code n}
  * instances and {@code c} container types: one sort of the volumes, one of the weights, one of
- * the per-unit costs.
+ * the container types by cost. No geometry is touched and no candidate position is generated.
  *
  * <p>Package. {@code com.packvium.algorithm} is internal, deliberately: a lower bound is solver
- * machinery, recorded into {@code SearchStats} by its only production caller and serialized by
- * nothing, so it adds nothing to the frozen public API.
+ * machinery, and only the result's {@code optimality} fields carry what it states.
  */
 public final class ObjectiveBounds {
     /** Parts per million, the scale keys 3 and 4 of the objective are carried at. */
@@ -52,6 +65,16 @@ public final class ObjectiveBounds {
 
     /** Largest result integer every binding can carry without changing its value. */
     public static final BigInteger MAX_BOUND_VALUE = BigInteger.valueOf(9007199254740991L);
+
+    /**
+     * The objectives a bound is stated for, and where each reads the five bounds: the position in
+     * {@link #compute}'s default-order vector of each of the objective's own score keys.
+     * {@code lowest_cost} scores cost ahead of the container count, and the permuted vector is
+     * still a bound. Every other objective gets none.
+     */
+    private static final Map<String, int[]> OBJECTIVE_ORDERS = Map.of(
+            "default", new int[] {0, 1, 2, 3, 4},
+            "lowest_cost", new int[] {0, 2, 1, 3, 4});
 
     private static final BigInteger BIG_PPM = BigInteger.valueOf(PPM);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
@@ -92,6 +115,12 @@ public final class ObjectiveBounds {
         return total;
     }
 
+    /** A capacity total is guarded only when it is a number: an unbounded one is not. */
+    private static Optional<BigInteger> guardFinite(Optional<BigInteger> total) {
+        total.ifPresent(value -> guard(value, "container capacity"));
+        return total;
+    }
+
     /** Refuse a result before PHP or JavaScript can round it on a binding boundary. */
     private static long guardOutput(BigInteger value, String quantity) {
         if (value.compareTo(MAX_BOUND_VALUE) > 0) {
@@ -103,9 +132,95 @@ public final class ObjectiveBounds {
     }
 
     /**
+     * The request's bound in {@code objective}'s own score order, or empty where none is stated.
+     *
+     * <p>Empty for an objective with no bound, for a request with a {@code made_to_measure}
+     * container (the unused-volume key would read the machine maximum while the score reads the
+     * fabricated box), and for a request past a declared ceiling. The last withholds the bound and
+     * nothing else: the pack is still answered, as it was before any bound existed. O(c) to refuse,
+     * {@link #compute}'s cost otherwise.
+     *
+     * @param instances every instance the request declares, fixed placements included
+     * @param containers every type the request may open
+     */
+    public static Optional<long[]> forRequest(List<ItemInstance> instances, List<Container> containers,
+            String objective) {
+        int[] order = OBJECTIVE_ORDERS.get(objective);
+        if (order == null || containers.stream().anyMatch(container -> container.madeToMeasure().isPresent())) {
+            return Optional.empty();
+        }
+        long[] vector;
+        try {
+            vector = compute(instances, containers);
+        } catch (BoundOverflowException refused) {
+            return Optional.empty();
+        }
+        long[] ordered = new long[order.length];
+        for (int position = 0; position < order.length; position++) {
+            ordered[position] = vector[order[position]];
+        }
+        return Optional.of(ordered);
+    }
+
+    /**
+     * The {@code optimality} fields one result states against its request's bound, or empty where
+     * they are withheld.
+     *
+     * <p>{@code bound} is in the result's own score order. The prefix runs through the first
+     * position the score misses, or is the whole bound when nothing is missed -- the attained case,
+     * which carries no gap at all rather than a zero one. A score below its bound means the bound
+     * is wrong, and an engine must not publish a claim it has just refuted, so nothing is stated; a
+     * gap past the portable result ceiling withholds the statement too. At most five comparisons,
+     * O(1).
+     */
+    public static Optional<Map<String, Object>> statement(List<Long> score, long[] bound) {
+        for (int index = 0; index < bound.length; index++) {
+            long achieved = score.get(index);
+            long least = bound[index];
+            if (achieved < least) {
+                return Optional.empty();
+            }
+            if (achieved > least) {
+                BigInteger absolute = BigInteger.valueOf(achieved).subtract(BigInteger.valueOf(least));
+                if (absolute.compareTo(MAX_BOUND_VALUE) > 0) {
+                    return Optional.empty();
+                }
+                Map<String, Object> fields = new LinkedHashMap<>();
+                fields.put("lower_bound", prefix(bound, index + 1));
+                fields.put("gap_key", (long) index);
+                fields.put("absolute_gap", absolute.longValueExact());
+                if (least > 0) {
+                    // Unreduced, so the pair reads as (score - bound, bound) by eye.
+                    Map<String, Object> relative = new LinkedHashMap<>();
+                    relative.put("numerator", absolute.longValueExact());
+                    relative.put("denominator", least);
+                    fields.put("relative_gap", Collections.unmodifiableMap(relative));
+                }
+                return Optional.of(fields);
+            }
+        }
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("lower_bound", prefix(bound, bound.length));
+        return Optional.of(fields);
+    }
+
+    private static List<Long> prefix(long[] bound, int length) {
+        List<Long> prefix = new ArrayList<>(length);
+        for (int index = 0; index < length; index++) {
+            prefix.add(bound[index]);
+        }
+        return List.copyOf(prefix);
+    }
+
+    /**
      * Every bound for one request, in the default objective's key order.
      *
-     * @param instances quantity-expanded, exactly as the solver sees them
+     * <p>Throws {@link BoundOverflowException} where the one refusal predicate says the request is
+     * past a ceiling: the two instance sums and every finite capacity total. Nothing the formulas
+     * never form is guarded -- no single type's capacity or cost, no total an unlimited type makes
+     * unbounded -- so the same request is refused in every engine.
+     *
+     * @param instances every quantity-expanded instance the request declares, free and fixed alike
      * @param containers the types the request permits
      */
     public static long[] compute(List<ItemInstance> instances, List<Container> containers) {
@@ -153,22 +268,18 @@ public final class ObjectiveBounds {
         Collections.sort(weights);
         int count = instances.size();
 
-        // The a-priori check, once, on the way in. Every later product is bounded by these
-        // totals times `PPM`, so guarding them here is what makes the rest safe by derivation
-        // rather than by hoping each step stays small.
+        // The one refusal predicate, on the way in: the two instance sums and every finite
+        // capacity total. Every later product is bounded by these times `PPM`, so guarding them
+        // here makes the rest safe by derivation. The five results are held to the portable
+        // ceiling on the way out.
         guard(sum(volumes), "instance volume");
         guard(sumLongs(weights), "instance weight");
-        BigInteger capacity = BigInteger.ZERO;
-        BigInteger openingCost = BigInteger.ZERO;
-        for (NormalisedContainer container : containers) {
-            BigInteger quantity = BigInteger.valueOf(container.quantity().orElse(1L));
-            capacity = capacity.add(container.usable().multiply(quantity));
-            openingCost = openingCost.add(BigInteger.valueOf(container.costMinor()).multiply(quantity));
-        }
-        guard(capacity, "container capacity");
-        guard(openingCost, "opening cost");
+        Optional<BigInteger> volumeCapacity = guardFinite(volumeCapacity(containers));
+        Optional<BigInteger> payloadCapacity = guardFinite(nativeCapacity(containers, NormalisedContainer::payload));
+        Optional<BigInteger> slotCapacity = guardFinite(nativeCapacity(containers, NormalisedContainer::maxItems));
 
-        long unpacked = unpackedBound(volumes, weights, shrinks, count, containers);
+        long unpacked = unpackedBound(volumes, weights, shrinks, count, volumeCapacity, payloadCapacity,
+                slotCapacity);
         long placed = count - unpacked;
         long opened = containerBound(volumes, weights, shrinks, placed, containers);
         BigInteger cost = costBound(containers, opened);
@@ -201,14 +312,13 @@ public final class ObjectiveBounds {
 
     /** {@code L0}: remove the geometry entirely and ask what the declared resources alone forbid. */
     private static long unpackedBound(List<BigInteger> volumes, List<Long> weights, boolean shrinks, int count,
-            List<NormalisedContainer> containers) {
+            Optional<BigInteger> volumeCapacity, Optional<BigInteger> payloadCapacity,
+            Optional<BigInteger> slotCapacity) {
         long placeable = count;
         if (!shrinks) {
-            placeable = Math.min(placeable, fit(volumes, volumeCapacity(containers)));
+            placeable = Math.min(placeable, fit(volumes, volumeCapacity));
         }
-        Optional<BigInteger> payloadCapacity = nativeCapacity(containers, NormalisedContainer::payload);
         placeable = Math.min(placeable, fit(longsToBig(weights), payloadCapacity));
-        Optional<BigInteger> slotCapacity = nativeCapacity(containers, NormalisedContainer::maxItems);
         if (slotCapacity.isPresent()) {
             BigInteger slots = slotCapacity.get();
             placeable = Math.min(placeable,
@@ -255,9 +365,9 @@ public final class ObjectiveBounds {
      * {@code L2}: at least {@code L1} containers open, each costing at least the cheapest the
      * inventory still holds.
      *
-     * <p>The Python engine materialises {@code min(quantity, opened)} copies of each cost and
-     * sort them; taking the cheapest types first with their multiplicity selects the same
-     * multiset in {@code O(c log c)} rather than {@code O(c * opened)}.
+     * <p>The types are sorted by cost once and taken greedily, {@code min(quantity, still needed)}
+     * of each: the sum of the {@code L1} cheapest per-unit entries without building that multiset,
+     * {@code O(c log c)}. Ties in cost cannot change the sum.
      */
     private static BigInteger costBound(List<NormalisedContainer> containers, long opened) {
         if (opened <= 0) {
@@ -384,7 +494,6 @@ public final class ObjectiveBounds {
                 continue;
             }
             total = total.add(BigInteger.valueOf(value.get()).multiply(BigInteger.valueOf(container.quantity().get())));
-            guard(total, "container capacity");
         }
         return Optional.of(total);
     }
