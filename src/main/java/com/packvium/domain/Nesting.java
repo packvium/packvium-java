@@ -19,6 +19,33 @@ public final class Nesting {
     }
 
     /**
+     * The bottom of layer {@code layer} in a column of identical envelopes {@code height} tall
+     * that each sink {@code nesting} into the one beneath.
+     *
+     * <p>Only a directly adjacent pair may overlap. Once {@code 2 x nesting > height} a third
+     * copy sunk into the second would reach into the first, so the column nests in pairs: the
+     * second sinks into the first and the third rests on the pair. O(1).
+     */
+    public static long columnLayerZ(long layer, long height, long nesting) {
+        if (2 * nesting <= height) {
+            return layer * (height - nesting);
+        }
+        return layer / 2 * (2 * height - nesting) + layer % 2 * (height - nesting);
+    }
+
+    /** How many layers {@link #columnLayerZ} fits under {@code room}. O(1). */
+    public static long columnLayers(long room, long height, long nesting) {
+        if (room < height) {
+            return 0;
+        }
+        if (2 * nesting <= height) {
+            return (room - height) / (height - nesting) + 1;
+        }
+        long pair = 2 * height - nesting;
+        return 2 * (room / pair) + (room % pair >= height ? 1 : 0);
+    }
+
+    /**
      * Whether {@code a} and {@code b} are exactly the nested-column relationship
      * {@code nesting_height} describes: the same item type, the same footprint, one sunk into
      * the other by precisely its declared nesting height -- narrow and exact, not a blanket
@@ -44,6 +71,20 @@ public final class Nesting {
             return false;
         }
         return low.z2() - high.origin().z() == nesting;
+    }
+
+    /**
+     * The physical space a valid nesting pair shares. The pair sinks by {@code nesting_height}
+     * envelope to envelope, so under a clearance the items themselves overlap by twice the
+     * clearance less, over their own footprint rather than the envelope's: counting the
+     * envelope's overlap took more than a narrow item's own volume. Equal to
+     * {@code nesting_height x base area} with no clearance. O(1).
+     */
+    private static BigInteger nestedOverlap(Placement lower, Placement upper) {
+        AxisAlignedBox a = lower.box();
+        AxisAlignedBox b = upper.box();
+        long height = Math.min(a.z2(), b.z2()) - Math.max(a.origin().z(), b.origin().z());
+        return height > 0 ? a.exactOverlapAreaXY(b).multiply(BigInteger.valueOf(height)) : BigInteger.ZERO;
     }
 
     /**
@@ -74,9 +115,7 @@ public final class Nesting {
                 Placement lower = group.get(index);
                 Placement upper = group.get(index + 1);
                 if (isValidNesting(lower, upper)) {
-                    BigInteger slice = BigInteger.valueOf(lower.instance().item().nestingHeight().get().ticks())
-                            .multiply(BigInteger.valueOf(lower.envelopeDimensions().baseAreaTicks()));
-                    overlap = overlap.add(slice);
+                    overlap = overlap.add(nestedOverlap(lower, upper));
                 }
             }
         }
@@ -102,7 +141,7 @@ public final class Nesting {
         }
         long limit = item.maxCompressionPressureKpa().get();
         Dimensions dimensions = placement.dimensions();
-        long footprint = dimensions.baseAreaTicks();
+        BigInteger footprint = dimensions.baseArea();
         Compression.Pressure pressure = Compression.pressure(placement.topLoad().ticks(), footprint);
         // A crushed item has no meaningful occupied volume, and the arrangement is already
         // invalid -- the crush check refuses it and the validator reports it. Reporting the
@@ -112,7 +151,7 @@ public final class Nesting {
         }
         long height = Compression.effectiveHeight(dimensions.height().ticks(),
                 item.compressionRatioPpm().orElse(0L), limit, pressure);
-        return BigInteger.valueOf(footprint).multiply(BigInteger.valueOf(height));
+        return footprint.multiply(BigInteger.valueOf(height));
     }
 
     /**
@@ -147,14 +186,11 @@ public final class Nesting {
         if (placement.instance().item().nestingHeight().isEmpty()) {
             return occupiedVolume(placement);
         }
-        long nesting = placement.instance().item().nestingHeight().get().ticks();
         BigInteger overlap = BigInteger.ZERO;
         for (Placement existing : placements) {
-            if (!isValidNesting(existing, placement)) {
-                continue;
+            if (isValidNesting(existing, placement)) {
+                overlap = overlap.add(nestedOverlap(existing, placement));
             }
-            overlap = overlap.add(BigInteger.valueOf(nesting)
-                    .multiply(BigInteger.valueOf(placement.envelopeDimensions().baseAreaTicks())));
         }
         return placement.dimensions().volume().subtract(overlap);
     }

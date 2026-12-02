@@ -135,13 +135,8 @@ class RequestErrorsTest {
                 "dimensions", Map.of("length", "10", "width", "10", "height", "10"));
         Map<String, Object> noId = new LinkedHashMap<>(pillar);
         noId.remove("id");
-        Map<String, Object> nullAxis = new LinkedHashMap<>(pillar);
-        Map<String, Object> origin = new LinkedHashMap<>();
-        origin.put("x", null);
-        nullAxis.put("origin", origin);
         return Stream.of(
                 Arguments.of(container("obstacles", List.of(noId)), "'id'"),
-                Arguments.of(container("obstacles", List.of(nullAxis)), "invalid decimal or fraction: None"),
                 Arguments.of(container("rate_table", Map.of("prices_minor", List.of(500L))), "'weight_brackets_g'"),
                 Arguments.of(container("rate_table", Map.of("weight_brackets_g", List.of(1000L))), "'prices_minor'"),
                 Arguments.of(item("tags", List.of(List.of())), "unhashable type: 'list'"),
@@ -153,10 +148,7 @@ class RequestErrorsTest {
                 Arguments.of(item("compression_ratio", new BigDecimal("0.5"))
                         .andThen(item("shape_type", "rigid_cuboid")),
                         "compression_ratio_ppm is not part of a rigid_cuboid item"),
-                Arguments.of(side("width", "0"), "all dimensions must be positive"),
                 Arguments.of(container("id", ""), "container id is required"),
-                Arguments.of(container("inner_dimensions", Map.of("length", "1", "width", "100", "height", "200"))
-                        .andThen(container("obstacles", List.of(pillar))), "obstacle p lies outside container"),
                 // The seed is read with int() and the solver list with tuple().
                 Arguments.of(configuration("seed", "x"), "invalid literal for int() with base 10: 'x'"),
                 Arguments.of(configuration("seed", " 1 cm"), "invalid literal for int() with base 10: ' 1 cm'"),
@@ -164,6 +156,35 @@ class RequestErrorsTest {
                         "int() argument must be a string, a bytes-like object or a real number, not 'list'"),
                 Arguments.of(configuration("seed", Map.of("value", "1")),
                         "int() argument must be a string, a bytes-like object or a real number, not 'dict'"));
+    }
+
+    /** What the model alone used to refuse, the rules now refuse at its field. */
+    static Stream<Arguments> ruleRefusals() {
+        Map<String, Object> pillar = Map.of("id", "p", "origin", Map.of("x", "190"),
+                "dimensions", Map.of("length", "10", "width", "10", "height", "10"));
+        return Stream.of(
+                Arguments.of(side("width", "0"), "/items/0/dimensions/width", "must be positive"),
+                Arguments.of(container("inner_dimensions", Map.of("length", "1", "width", "100", "height", "200"))
+                        .andThen(container("obstacles", List.of(pillar))), "/containers/0/obstacles/0",
+                        "lies outside inner_dimensions"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("ruleRefusals")
+    void whatTheRulesRefuseNamesItsField(Consumer<Map<String, Object>> edit, String field, String detail) {
+        InvalidRequestException error = refusal(edit);
+        assertEquals(List.of("invalid_value", field, detail), List.of(error.reason(), error.field(), error.detail()));
+    }
+
+    @Test
+    void anObstacleAxisThatIsNullStartsAtZero() {
+        Map<String, Object> origin = new LinkedHashMap<>();
+        origin.put("x", null);
+        Map<String, Object> pillar = Map.of("id", "p", "origin", origin,
+                "dimensions", Map.of("length", "10", "width", "10", "height", "10"));
+        Map<String, Object> data = request();
+        container("obstacles", List.of(pillar)).accept(data);
+        assertTrue(RequestPacker.pack(data).containsKey("status"));
     }
 
     /** What {@code int()} accepts is answered, as the reference answers it. */

@@ -18,10 +18,10 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages.
+> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
-> can still change what an answer reports -- 1.8.0 reports `optimal` for every result that
-> attains its lower bound -- so read the [changelog](CHANGELOG.md) before you upgrade.
+> can still change what an answer reports -- 1.9.0 refuses a side of zero ticks and a request
+> past the admission ceilings -- so read the [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -57,20 +57,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.8.0</version>
+    <version>1.9.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.8.0")
+implementation("com.packvium:packvium:1.9.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.8.0'
+implementation 'com.packvium:packvium:1.9.0'
 ```
 
 The jar has no dependencies of its own.
@@ -145,6 +145,20 @@ A value the request format refuses is refused here as it is in a JSON request: `
 2^53 - 1 is `above_maximum` at `/items/0/quantity`. A builder that refuses a value on its own,
 before the object is part of a request, throws `ObjectRefusal`, an `InvalidRequestException`
 with the reason and an empty field: `Item.builder(...).quantity(0).build()` is `below_minimum`.
+
+Every engine admits the same range, and refuses past it at the value's pointer:
+
+- A length is at most 2^53 - 1 ticks, and a box encloses at most 10^30 cubic ticks; past either
+  is `above_maximum`. A length written as a JSON number past 2^53 - 1 is past the ceiling in
+  every unit.
+- A weight is at most 2^63 - 1 ticks (`above_maximum`), and so is every item's weight times its
+  quantity plus the heaviest tare, refused at `/items`. A weight past 2^53 - 1 is written as a
+  string, because JavaScript rounds a JSON number that large before anyone reads it.
+- A side that reads as zero ticks is `invalid_value` / `must be positive`; a made-to-measure
+  `minimum` and `increment` state their own rule for zero.
+- An obstacle box, and each of its `additional_boxes`, lies inside the container's
+  `inner_dimensions`, or is `invalid_value` / `lies outside inner_dimensions` at that box. An
+  absent or null `origin`, or coordinate, is 0.
 
 Every result has passed an independent validator that rechecks the placements against
 every rule. `result.score()` is a vector of exact integers compared lexicographically,
@@ -268,6 +282,14 @@ try {
     System.out.println(refused.kind() + ": " + refused.getMessage());
 }
 ```
+
+Stacking is judged as the engines stack. An item's `max_top_load` holds the whole stack it bears,
+each item above sharing its weight among its bearers by contact area (`top_load_exceeded` names
+the overloaded bearer), so a deck resting on several piers is sound when each pier carries its
+share. Under a support ratio above 0, an item resting on at most half its base must keep its
+centroid inside the hull of its contact areas (`centre_of_gravity_unsupported`). A compressible
+item bears its load on its own footprint, not on the clearance around it, and two nested
+copies under a clearance overlap by the nesting height less twice the clearance.
 
 It also takes the two documents as JSON text. A result that breaks the contract's shape is
 refused with `MalformedResult`: kind `CONTRACT` when the contract names the refusal (`result is
@@ -811,7 +833,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.8.0.jar examples/Objectives.java
+java -cp target/packvium-1.9.0.jar examples/Objectives.java
 ```
 
 ## Command line
@@ -822,7 +844,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.8.0.jar
+  | java -jar target/packvium-1.9.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -861,8 +883,9 @@ Python, PHP, Java, .NET and Go return identical results at the same version; Rus
 JavaScript return a valid answer at or above the objective floor.
 The Java port differs from the others in a few places:
 
-- Lengths and weights are stored as 64-bit ticks, as in PHP. If a value would overflow,
-  the request is refused, whereas Python would keep calculating with larger integers.
+- Lengths and weights are stored as 64-bit ticks, as in PHP; the admission ceilings keep every
+  request inside them. Areas, volumes and the ratios read from them are exact past 64 bits,
+  as in every engine.
 - There is no parallel portfolio: starts always run one after another, and a request cannot
   ask for parallelism in any engine.
 - Operator locks, scenario comparison, recommendations, the outcome ledger and holdout
@@ -874,8 +897,8 @@ any engine yet. A request that sets it is refused with `unsupported_feature`.
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.8.0
-corresponds to Packvium 1.8.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.9.0
+corresponds to Packvium 1.9.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

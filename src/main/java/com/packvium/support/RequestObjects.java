@@ -49,6 +49,8 @@ public final class RequestObjects {
             container(containers.get(index), "/containers/" + index);
         }
         RequestRules.requireUniqueIds(containers.stream().map(Container::id).toList(), "containers");
+        RequestRules.totalWeightTicks(items.stream().map(item -> new long[] {item.weight().ticks(), item.quantity()}).toList(),
+                containers.stream().map(container -> container.tareWeight().ticks()).toList());
         for (int index = 0; index < fixedPlacements.size(); index++) {
             fixedPlacement(fixedPlacements.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index);
         }
@@ -74,6 +76,7 @@ public final class RequestObjects {
         for (Map.Entry<String, Long> rule : RequestRules.CONFIGURATION_INTEGERS) {
             optionalInteger(integers.get(rule.getKey()), where + "/" + rule.getKey(), rule.getValue());
         }
+        RequestRules.lengthTicks(config.clearance().ticks(), where + "/clearance");
         RequestRules.ratio(config.minimumSupportRatio(), where + "/minimum_support_ratio", 1L);
         if (config.effortBudget().isEmpty()) {
             return;
@@ -88,6 +91,10 @@ public final class RequestObjects {
 
     private static void item(Item item, String where) {
         RequestRules.integer(item.quantity(), where + "/quantity", 1);
+        RequestRules.boxTicks(sides(Sides.of(item.dimensions())), where + "/dimensions");
+        if (item.nestingHeight().isPresent()) {
+            RequestRules.lengthTicks(item.nestingHeight().get().ticks(), where + "/nesting_height");
+        }
         optionalInteger(item.maxStackedItems(), where + "/max_stacked_items", 1);
         optionalInteger(item.stopIndex(), where + "/stop_index", 0);
         optionalInteger(item.value(), where + "/value", 0);
@@ -104,6 +111,10 @@ public final class RequestObjects {
 
     private static void container(Container container, String where) {
         optionalInteger(container.quantity(), where + "/quantity", 1);
+        RequestRules.boxTicks(sides(Sides.of(container.innerDimensions())), where + "/inner_dimensions");
+        if (container.outerDimensions().isPresent()) {
+            RequestRules.boxTicks(sides(Sides.of(container.outerDimensions().get())), where + "/outer_dimensions");
+        }
         optionalInteger(container.maxItems(), where + "/max_items", 1);
         RequestRules.integer(container.costMinor(), where + "/cost_minor", 0);
         RequestRules.ratio(container.voidFillReserveRatio(), where + "/void_fill_reserve_ratio", 1L);
@@ -157,7 +168,11 @@ public final class RequestObjects {
     }
 
     private static void madeToMeasure(Container container, MadeToMeasure machine, String where) {
-        String price = where + "/made_to_measure/cost_per_square_metre_minor";
+        String field = where + "/made_to_measure";
+        String price = field + "/cost_per_square_metre_minor";
+        RequestRules.boxTicks(sides(machine.minimum()), field + "/minimum");
+        RequestRules.boxTicks(sides(machine.increment()), field + "/increment");
+        RequestRules.boxTicks(sides(machine.outerAllowance()), field + "/outer_allowance");
         RequestRules.integer(machine.costPerSquareMetreMinor(), price, 0);
         if (container.outerDimensions().isPresent()) {
             throw new InvalidRequestException("not_allowed", where + "/outer_dimensions",
@@ -198,6 +213,10 @@ public final class RequestObjects {
 
     private static FixedPlacementException malformed(String detail, String field) {
         return new FixedPlacementException(detail, "malformed", field);
+    }
+
+    private static long[] sides(Sides sides) {
+        return new long[] {sides.length(), sides.width(), sides.height()};
     }
 
     private static void optionalInteger(Optional<Long> value, String field, long minimum) {

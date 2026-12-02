@@ -36,7 +36,7 @@ public final class LayerSolver implements SingleContainerSolver {
             PackingConfig config, SearchStats stats, Deadline deadline) {
         List<ItemInstance> ordered = StableSorter.sortBy(items, item -> {
             List<Object> key = new ArrayList<>(ItemOrdering.lead(item, config));
-            key.add(-item.dimensions().baseAreaTicks());
+            key.add(item.dimensions().descendingBaseAreaKey());
             key.add(item.dimensions().volume().negate());
             key.add(-item.weight().ticks());
             key.add(item.id());

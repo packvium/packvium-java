@@ -139,6 +139,9 @@ final class Stacking {
                     Ratio ratio = Ratio.of(area, entry.envelope().baseArea);
                     issues.add(new ResultIssue("insufficient_support", itemId + ": " + PyFormat.fixed6(ratio.toDouble())
                             + " < " + PyFormat.fixed6(required.toDouble())));
+                } else if (area.shiftLeft(1).compareTo(entry.envelope().baseArea) <= 0
+                        && !centroidSupported(entry.envelope(), surfaces(entries, supporting))) {
+                    issues.add(new ResultIssue("centre_of_gravity_unsupported", itemId + ": centroid outside its support hull"));
                 }
             }
             for (Edge edge : supporting) {
@@ -152,10 +155,6 @@ final class Stacking {
                 } else if (!lowerSpec.acceptsStackingGroups().isEmpty()
                         && !Accounting.holds(lowerSpec.acceptsStackingGroups(), spec.stackingGroup())) {
                     issues.add(new ResultIssue("stacking_group_incompatible", itemId + " rests on " + lowerId));
-                }
-                if (lowerSpec.maxTopLoad() != null && spec.weight().compareTo(lowerSpec.maxTopLoad()) > 0) {
-                    issues.add(new ResultIssue("top_load_exceeded", itemId + " (" + spec.weight() + " ticks) on "
-                            + lowerId + " (limit " + lowerSpec.maxTopLoad() + ")"));
                 }
             }
         }
@@ -177,6 +176,78 @@ final class Stacking {
                         + descendants.size() + " above > limit " + spec.maxStackedItems()));
             }
         }
+    }
+
+    private static List<Cuboid> surfaces(List<Entry> entries, List<Edge> supporting) {
+        List<Cuboid> surfaces = new ArrayList<>(supporting.size());
+        for (Edge edge : supporting) {
+            surfaces.add(entries.get(edge.lower()).envelope());
+        }
+        return surfaces;
+    }
+
+    /** A point of the doubled plane, ordered by x and then y. */
+    private record Point(BigInteger x, BigInteger y) implements Comparable<Point> {
+        @Override
+        public int compareTo(Point other) {
+            int byX = x.compareTo(other.x);
+            return byX != 0 ? byX : y.compareTo(other.y);
+        }
+    }
+
+    /**
+     * Whether the base centroid lies in the convex hull of the contact areas: the rule the searches
+     * apply once a support ratio is enforced, reached only at or below half the base, where it can
+     * refuse. Coordinates are doubled so the centroid is an integer for odd extents; the corners come
+     * four to a positive-area overlap, so the hull is empty or has at least three vertices. A
+     * monotone chain over the sorted corners: O(s log s) time and O(s) space for s supporters.
+     */
+    static boolean centroidSupported(Cuboid envelope, List<Cuboid> surfaces) {
+        TreeSet<Point> corners = new TreeSet<>();
+        for (Cuboid surface : surfaces) {
+            for (BigInteger x : List.of(envelope.x.max(surface.x), envelope.x2.min(surface.x2))) {
+                for (BigInteger y : List.of(envelope.y.max(surface.y), envelope.y2.min(surface.y2))) {
+                    corners.add(new Point(x.shiftLeft(1), y.shiftLeft(1)));
+                }
+            }
+        }
+        if (corners.isEmpty()) {
+            return false;
+        }
+        List<Point> points = new ArrayList<>(corners);
+        List<Point> lower = chain(points);
+        List<Point> descending = new ArrayList<>(corners.descendingSet());
+        List<Point> upper = chain(descending);
+        List<Point> hull = new ArrayList<>(lower.subList(0, lower.size() - 1));
+        hull.addAll(upper.subList(0, upper.size() - 1));
+        if (hull.isEmpty()) {
+            return false;
+        }
+        Point centroid = new Point(envelope.x.add(envelope.x2), envelope.y.add(envelope.y2));
+        for (int index = 0; index < hull.size(); index++) {
+            if (cross(hull.get(index), hull.get((index + 1) % hull.size()), centroid).signum() < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** One half of the hull: every point that keeps the chain turning left. */
+    private static List<Point> chain(List<Point> points) {
+        List<Point> chain = new ArrayList<>();
+        for (Point point : points) {
+            while (chain.size() >= 2
+                    && cross(chain.get(chain.size() - 2), chain.get(chain.size() - 1), point).signum() <= 0) {
+                chain.remove(chain.size() - 1);
+            }
+            chain.add(point);
+        }
+        return chain;
+    }
+
+    private static BigInteger cross(Point origin, Point a, Point b) {
+        return a.x.subtract(origin.x).multiply(b.y.subtract(origin.y))
+                .subtract(a.y.subtract(origin.y).multiply(b.x.subtract(origin.x)));
     }
 
     /** Exact {@code floor(baseArea * ppm / 10^6)}, the least supported area the ratio allows. */
@@ -259,6 +330,33 @@ final class Stacking {
     }
 
     /**
+     * {@code max_top_load} against the whole stack an item bears, the only top-load rule: an item
+     * resting on several bearers shares its weight among them by contact area. O(n) over the loads
+     * {@link #propagateLoad} built.
+     */
+    static void checkStackTopLoad(List<Entry> entries, List<BigInteger> loads, List<ResultIssue> issues) {
+        for (int index = 0; index < entries.size(); index++) {
+            ItemSpec spec = entries.get(index).spec();
+            if (spec == null || spec.maxTopLoad() == null || loads.get(index).compareTo(spec.maxTopLoad()) <= 0) {
+                continue;
+            }
+            issues.add(new ResultIssue("top_load_exceeded", PyFormat.str(entries.get(index).id()) + " bears "
+                    + loads.get(index) + " ticks (limit " + spec.maxTopLoad() + ")"));
+        }
+    }
+
+    /** The placed item's own sides, without the clearance its envelope adds. */
+    static BigInteger[] physicalSides(Object placement) {
+        Object dimensions = Json.at(placement, "dimensions");
+        BigInteger[] sides = new BigInteger[3];
+        List<String> names = List.of("length", "width", "height");
+        for (int axis = 0; axis < 3; axis++) {
+            sides[axis] = Json.integer(Json.at(Json.at(dimensions, names.get(axis)), "ticks"), "a placement dimension");
+        }
+        return sides;
+    }
+
+    /**
      * The pressure a footprint carries, in kPa, exactly:
      * {@code load * g * (ticks per metre)^2 / (ticks per kg * g denominator * Pa per kPa * area)}.
      */
@@ -274,7 +372,9 @@ final class Stacking {
             if (limit == null) {
                 continue;
             }
-            Ratio pressure = pressure(loads.get(index), entry.envelope().baseArea);
+            // The load presses on the item itself, not on the clearance around it.
+            BigInteger[] sides = physicalSides(entry.placement());
+            Ratio pressure = pressure(loads.get(index), sides[0].multiply(sides[1]));
             if (pressure.compareTo(limit) > 0) {
                 issues.add(new ResultIssue("crush_violation", PyFormat.str(entry.id()) + " in " + packedId + ": "
                         + PyFormat.fixed6(pressure.toDouble()) + " kPa exceeds " + limit + " kPa"));
@@ -282,20 +382,23 @@ final class Stacking {
         }
     }
 
-    /** Occupied height under load, rounded up, never below one tick; a crushed item keeps its height. */
-    static BigInteger compressedHeight(Cuboid envelope, ItemSpec spec, BigInteger load) {
+    /**
+     * Occupied height under load on {@code footprint} square ticks, rounded up, never below one
+     * tick; a crushed item keeps its height.
+     */
+    static BigInteger compressedHeight(BigInteger height, BigInteger footprint, ItemSpec spec, BigInteger load) {
         BigInteger limit = spec.maxCompressionPressureKpa();
         if (spec.compressionRatioPpm() == null) {
             // The reference asserts the pair: a pressure limit without a ratio is not a request it reads.
             throw MalformedResult.shape(spec.id() + ": max_compression_pressure_kpa without compression_ratio");
         }
-        Ratio pressure = pressure(load, envelope.baseArea);
+        Ratio pressure = pressure(load, footprint);
         if (pressure.compareTo(limit) > 0 || limit.signum() == 0) {
-            return envelope.height;
+            return height;
         }
         BigInteger divisor = limit.multiply(MILLION).multiply(pressure.denominator());
         BigInteger retained = divisor.subtract(spec.compressionRatioPpm().multiply(pressure.numerator()));
-        return BigInteger.ONE.max(Exact.ceilDiv(envelope.height.multiply(retained), divisor));
+        return BigInteger.ONE.max(Exact.ceilDiv(height.multiply(retained), divisor));
     }
 
     /** Weight per square metre of an item's own base, at every level of the stack. */
@@ -448,7 +551,10 @@ final class Stacking {
     /** Space a placement actually takes: its compressed box, its hull, or its box. */
     static BigInteger occupiedVolume(Cuboid envelope, Object placement, ItemSpec spec, BigInteger load) {
         if (spec != null && spec.maxCompressionPressureKpa() != null) {
-            return envelope.baseArea.multiply(compressedHeight(envelope, spec, load));
+            // The load presses on the item itself, not on the clearance around it.
+            BigInteger[] sides = physicalSides(placement);
+            BigInteger footprint = sides[0].multiply(sides[1]);
+            return footprint.multiply(compressedHeight(sides[2], footprint, spec, load));
         }
         if (spec != null && spec.isConvexHull() && spec.hullVertices() != null) {
             return Geometry.hullVolume(Geometry.rotateHull(spec.hullVertices(),

@@ -1,5 +1,6 @@
 package com.packvium.algorithm;
 
+import com.packvium.support.Arithmetic;
 import com.packvium.config.EffortBudget;
 import java.util.Optional;
 import java.util.function.LongSupplier;
@@ -129,12 +130,20 @@ public final class Deadline {
     }
 
     public Deadline slice(long parts) {
+        return share(1, parts);
+    }
+
+    /**
+     * {@code weight / total} of what is left, never below the minimum slice; all of it when this
+     * is the last share. O(1).
+     */
+    public Deadline share(long weight, long total) {
         long remaining = remainingNs();
-        if (parts <= 1) {
+        if (total <= weight) {
             return new Deadline(remaining, clock, effortBudget, stats);
         }
-        return new Deadline(Math.max(remaining / parts, Math.min(remaining, MINIMUM_SLICE_NS)), clock, effortBudget,
-                stats);
+        long part = remaining <= 0 ? remaining / total : Arithmetic.mulDiv(remaining, weight, total);
+        return new Deadline(Math.max(part, Math.min(remaining, MINIMUM_SLICE_NS)), clock, effortBudget, stats);
     }
 
     /** Bind an effort budget to this start's own stats, keeping the same time bound. */

@@ -4,6 +4,58 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0]
+
+Corresponds to Packvium 1.9.0. Python, PHP, Java, .NET and Go return identical results at the
+same version; Rust and JavaScript return a valid answer at or above the objective floor. No
+request or result field changes. The request is held to one admission ceiling with a pointer for
+every refusal, and `ResultValidator` judges stacking as the engines stack; check the behaviour
+changes under *Changed*.
+
+### Changed
+
+- **One admission ceiling.** A length past 2^53 - 1 ticks, or a box whose sides enclose more
+  than 10^30 cubic ticks, is `invalid_request` / `above_maximum` at its pointer. A weight is at
+  most 2^63 - 1 ticks, and so is every item's weight times its quantity plus the heaviest tare,
+  refused at `/items`; a weight written as a JSON number past 2^53 - 1 is `invalid_value` (write
+  it as a string). The same rules hold for a request built from objects.
+- **A side that reads as zero ticks is `invalid_value` / `must be positive`** at that side's
+  pointer, where 1.8.0 refused it with an empty field; a made-to-measure `minimum` and
+  `increment` keep their own rule for zero.
+- **An obstacle box outside its container `lies outside inner_dimensions`** at that box's
+  pointer, and each of its `additional_boxes` is checked like every other measure. An absent or
+  null `origin` or coordinate is 0; 1.8.0 refused a null coordinate.
+- **`ResultValidator` checks the whole stack's load and the centroid.** `max_top_load` is held
+  against everything an item bears, an item on several bearers sharing its weight by contact
+  area, and `top_load_exceeded` names the overloaded bearer; the rule that held that item's whole
+  weight against every bearer is gone, so a deck on piers every engine returns is now valid.
+  Under a support ratio above 0, an item resting on at most half its base with its centroid
+  outside the contact hull is `centre_of_gravity_unsupported`.
+- **A compressible item bears its load on its own footprint.** Under a clearance the crush check
+  and the occupied volume take the item's own footprint and height, not its envelope's, in the
+  engine and in `ResultValidator`.
+- **Nesting under a clearance shares the items' own overlap, and a deep column nests in pairs.**
+  Two nested copies overlap by the nesting height less twice the clearance, over their own
+  footprint; a column whose nesting is more than half its height stacks in pairs.
+- **A plan beam compares every container type:** a `container_plan_beam_width` above 1 runs at
+  least width times the number of types trials, whatever `container_plan_node_limit` says.
+- **The late-type neighbourhood starts share one start's slice of the clock.** With T of them,
+  each weighs 1 and every other start T, so many item types no longer shrink every other start's
+  share of `time_limit_ms` when it binds. An effort budget is unaffected.
+- **Requests at kilometre scale are answered exactly.** Areas, volumes and capacities past 64
+  bits no longer overflow, and `support_ratio` and `volume_utilization` are the correctly rounded
+  quotient of the exact integers.
+- **Policies compare JSON objects by content.** `equals` ignores an object's key order, and `in`
+  and `not_in` over an object ask whether the text names one of its keys. A negative
+  `resolved_at` in a catalog-version request is refused, `cannot be negative`.
+
+### Fixed
+
+- A measure whose digits pass 64 bits but whose tick count does not, such as a vast fraction
+  naming a short length, is read exactly instead of refused.
+- Tariff and carrier histories are keyed so that no two `(carrier, service)` pairs can collide,
+  whatever characters their ids hold.
+
 ## [1.8.0]
 
 Corresponds to Packvium 1.8.0. Python, PHP, Java, .NET and Go return identical results at the

@@ -77,11 +77,36 @@ class PolicyTest {
     }
 
     @Test
+    void inOverAnObjectAsksForOneOfItsKeys() {
+        Map<String, Object> zones = new LinkedHashMap<>();
+        zones.put("eu", 1L);
+        zones.put("7", 2L);
+        Predicate in = new Predicate(SCOPE, "zone", PolicyOperator.IN, Optional.of(zones));
+        assertTrue(in.matches(Map.of("zone", "eu")));
+        assertTrue(in.matches(Map.of("zone", "7")));
+        assertFalse(in.matches(Map.of("zone", 7L)));
+        assertFalse(in.matches(Map.of("zone", 1L)));
+    }
+
+    @Test
+    void objectsAreEqualWhateverTheirKeyOrder() {
+        Map<String, Object> written = new LinkedHashMap<>();
+        written.put("a", 1L);
+        written.put("b", 2L);
+        Map<String, Object> reordered = new LinkedHashMap<>();
+        reordered.put("b", 2L);
+        reordered.put("a", 1L);
+        Predicate equals = new Predicate(SCOPE, "box", PolicyOperator.EQUALS, Optional.of(written));
+        assertTrue(equals.matches(Map.of("box", reordered)));
+        assertFalse(equals.matches(Map.of("box", List.of(1L, 2L))));
+    }
+
+    @Test
     void inOverANumberIsRefusedAtEvaluation() {
         Predicate in = new Predicate(SCOPE, "flag", PolicyOperator.IN, Optional.of(5L));
         UnsupportedPredicateException refused = assertThrows(
                 UnsupportedPredicateException.class, () -> in.matches(Map.of("flag", 5L)));
-        assertEquals("an in/not_in predicate needs a list or string value", refused.getMessage());
+        assertEquals("an in/not_in predicate needs a list, object or string value", refused.getMessage());
     }
 
     @Test

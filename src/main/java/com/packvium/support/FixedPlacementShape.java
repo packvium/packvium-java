@@ -115,7 +115,9 @@ public final class FixedPlacementShape {
         if (verdict == MeasureReading.Verdict.NEGATIVE) {
             throw malformed(where + " cannot be negative", field);
         }
-        if (verdict == MeasureReading.Verdict.UNREADABLE) {
+        // A coordinate past a long has no position this engine can hold; the reference reads it
+        // and refuses the placement later, as outside its container.
+        if (verdict == MeasureReading.Verdict.UNREADABLE || verdict == MeasureReading.Verdict.TOO_LARGE) {
             throw malformed(where + " is a measure", field);
         }
     }

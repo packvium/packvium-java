@@ -337,7 +337,8 @@ final class ContainerPlanner {
         long nodes = 0;
         long maximum = maximumContainers(containers, items, config);
         List<Container> ordered = ordered(containers);
-        while (!beam.isEmpty() && nodes < config.containerPlanNodeLimit()) {
+        long nodeLimit = nodeLimit(config, containers.size());
+        while (!beam.isEmpty() && nodes < nodeLimit) {
             List<Plan> expansions = new ArrayList<>();
             for (Plan plan : beam) {
                 if (plan.remaining().isEmpty() || plan.packed().size() >= maximum) {
@@ -346,7 +347,7 @@ final class ContainerPlanner {
                     continue;
                 }
                 for (Container container : ordered) {
-                    if (nodes >= config.containerPlanNodeLimit()) {
+                    if (nodes >= nodeLimit) {
                         break;
                     }
                     if (deadline.expired()) {
@@ -396,6 +397,19 @@ final class ContainerPlanner {
                 incumbent.packed(), config);
         boolean proven = incumbent.exhaustive() && !reached && unpacked.isEmpty() && incumbent.packed().size() == 1;
         return new Outcome(incumbent.packed(), unpacked, proven, reached, incumbent.dominant());
+    }
+
+    /**
+     * The plan beam's node budget: at least one trial per container type for every plan the beam
+     * keeps. A beam wider than its node budget used to stop after the first container in static
+     * order, so the order chose it, not the objective. Saturates at a long, which no beam
+     * reaches. O(1).
+     */
+    static long nodeLimit(PackingConfig config, int containerTypes) {
+        long width = config.containerPlanBeamWidth();
+        long trials = Math.multiplyHigh(width, containerTypes) == 0 && width * containerTypes >= 0
+                ? width * containerTypes : Long.MAX_VALUE;
+        return Math.max(config.containerPlanNodeLimit(), trials);
     }
 
     private static Plan extend(Plan plan, Container container, SingleContainerSolution one) {

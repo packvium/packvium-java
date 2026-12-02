@@ -21,7 +21,7 @@ public final class CarrierRegistry {
     public Tariff publish(String carrierId, String serviceId, long effectiveAt, long dimensionalWeightDivisor,
             Map<String, Long> costPerDimensionalKgMinor, long minimumChargeMinor, long fuelSurchargePermille,
             Map<String, AccessorialCharge> accessorials) {
-        String key = key(carrierId, serviceId);
+        String key = historyKey(carrierId, serviceId);
         List<Tariff> history = versions.getOrDefault(key, List.of());
         Tariff tariff = new Tariff(
                 carrierId, serviceId, history.size() + 1L, effectiveAt, dimensionalWeightDivisor,
@@ -137,14 +137,18 @@ public final class CarrierRegistry {
     }
 
     private List<Tariff> history(String carrierId, String serviceId) {
-        List<Tariff> history = versions.get(key(carrierId, serviceId));
+        List<Tariff> history = versions.get(historyKey(carrierId, serviceId));
         if (history == null) {
             throw new TariffNotFoundException("no tariff registered for " + carrierId + "/" + serviceId);
         }
         return history;
     }
 
-    private static String key(String carrierId, String serviceId) {
-        return carrierId + "\0" + serviceId;
+    /**
+     * One key per carrier and service. The carrier id's length comes first, so no pair of ids --
+     * a NUL inside one included -- runs together into another pair's key. O(length of the ids).
+     */
+    public static String historyKey(String carrierId, String serviceId) {
+        return carrierId.length() + ":" + carrierId + serviceId;
     }
 }

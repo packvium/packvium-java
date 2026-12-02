@@ -4,6 +4,7 @@ import com.packvium.support.ObjectRefusal;
 import com.packvium.unit.Length;
 import com.packvium.unit.Rounding;
 import com.packvium.unit.Weight;
+import com.packvium.support.ExactInteger;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -111,6 +112,24 @@ public record Dimensions(Length length, Length width, Length height) {
 
     public long baseAreaTicks() {
         return Math.multiplyExact(length.ticks(), width.ticks());
+    }
+
+    /** The base area exactly, however large; {@link #baseAreaTicks} refuses one past a long. */
+    public BigInteger baseArea() {
+        return ExactInteger.product(length.ticks(), width.ticks());
+    }
+
+    /**
+     * The negated base area, for a sort key that puts the widest first: a long while the area
+     * fits one, its exact value past that. {@code SortKey} orders the two by value. O(1).
+     */
+    public Number descendingBaseAreaKey() {
+        return baseAreaFitsLong() ? (Number) (-baseAreaTicks()) : baseArea().negate();
+    }
+
+    /** Whether {@link #baseAreaTicks} holds the base area. O(1). */
+    public boolean baseAreaFitsLong() {
+        return ExactInteger.productFits(length.ticks(), width.ticks());
     }
 
     public long maxEdge() {

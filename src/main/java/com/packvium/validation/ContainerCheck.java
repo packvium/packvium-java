@@ -252,13 +252,14 @@ final class ContainerCheck {
         Stacking.Graph graph = Stacking.supportGraph(entries);
         Stacking.checkSupportAndLoad(entries, graph, globalSupport, issues);
         List<BigInteger> loads = Stacking.propagateLoad(entries, graph);
+        Stacking.checkStackTopLoad(entries, loads, issues);
         if (spec.maxStackDensity() != null) {
             Stacking.checkStackDensity(packedId, entries, loads, spec.maxStackDensity(), issues);
         }
         Stacking.checkCrush(packedId, entries, loads, issues);
         Stacking.checkRouteRemovalOrder(packedId, entries, graph, spec.inner(), spec.accessDirections(), issues);
         checkLimits(packed, packedId, placements, spec, items, payload, issues);
-        checkVolumes(packed, packedId, placements, spec, items, byId, loads, issues);
+        checkVolumes(packed, packedId, placements, spec, items, byId, loads, clearance, issues);
         BigInteger totalWeight = payloadOf(packed, items);
         checkCentreOfMass(packed, packedId, placements, spec, items, totalWeight, issues);
         checkAxles(packed, packedId, placements, spec, items, totalWeight, issues);
@@ -342,8 +343,22 @@ final class ContainerCheck {
         }
     }
 
+    /**
+     * The volume two nested instances share: the envelopes sink by the nesting height, the items
+     * themselves by twice the clearance less, over their own footprint.
+     */
+    private static BigInteger nestedOverlap(Entry lower, BigInteger clearance) {
+        BigInteger margin = clearance.shiftLeft(1);
+        BigInteger overlap = lower.spec().nestingHeight().subtract(margin);
+        if (overlap.signum() <= 0) {
+            return BigInteger.ZERO;
+        }
+        return overlap.multiply(lower.envelope().length.subtract(margin)).multiply(lower.envelope().width.subtract(margin));
+    }
+
     private static void checkVolumes(Object packed, Label packedId, List<?> placements, ContainerSpec spec,
-            Ordered<ItemSpec> items, Ordered<Entry> byId, List<BigInteger> loads, List<ResultIssue> issues) {
+            Ordered<ItemSpec> items, Ordered<Entry> byId, List<BigInteger> loads, BigInteger clearance,
+            List<ResultIssue> issues) {
         // Every placement counts, through the envelope its item id resolves to: a repeated id
         // resolves to its last placement, as the reference's dict does.
         BigInteger used = BigInteger.ZERO;
@@ -357,9 +372,7 @@ final class ContainerCheck {
         for (int first = 0; first < entries.size(); first++) {
             for (int second = first + 1; second < entries.size(); second++) {
                 if (Stacking.validNesting(entries.get(first), entries.get(second))) {
-                    Entry left = entries.get(first);
-                    used = used.subtract(left.spec().nestingHeight().multiply(left.envelope().length)
-                            .multiply(left.envelope().width));
+                    used = used.subtract(nestedOverlap(entries.get(first), clearance));
                 }
             }
         }

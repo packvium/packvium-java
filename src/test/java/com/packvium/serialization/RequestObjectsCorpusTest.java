@@ -52,22 +52,41 @@ class RequestObjectsCorpusTest {
     private static final String ENUM = "the object holds an enum constant, which cannot hold a stranger";
     private static final String UNITS = "the request's length unit is an argument of each measure, not an object";
     private static final String BOOLEAN = "a Java boolean holds only true or false";
+    private static final String NOT_HELD = "a Length or Weight holds a long, which cannot hold this many ticks";
+    private static final String EXACT_LONG = "JavaScript has already rounded a JSON number past 2^53 - 1, so the JSON "
+            + "path asks for a string; an object holds the exact long, a valid weight";
+    private static final String NOT_A_BOX = "an obstacle's origin, or its list of more boxes, that is not one has no "
+            + "object form";
+    private static final String GEOMETRY_FIRST = "the constructor measures the box against its container or its own "
+            + "height before Packer.pack reads the ceiling";
 
     /** Cases with no object form: the value cannot be held, or the decoder changes it. */
     private static final Map<String, String> NOT_OBJECTS = notObjects();
 
     /** Cases the object path answers differently on purpose. */
-    private static final Map<String, String> DIFFERENT_ON_PURPOSE = Map.of(
-            "configuration-objective-unknown", "an unknown objective keeps UnknownObjectiveException",
-            "configuration-solver-unknown", "an unknown solver keeps UnknownSolverException",
-            "container-access-direction-unknown", "an unknown direction keeps its own refusal",
-            "item-accepts-stacking-groups-entry-empty", "a set's index counts in code-point order",
-            "an-item-id-before-its-quantity", CONSTRUCTOR_FIRST,
-            "item-ids-before-containers", CONSTRUCTOR_FIRST,
-            "container-ids-before-fixed-placements", CONSTRUCTOR_FIRST);
+    private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 86;
+    private static final int SKIPPED = 121;
+
+    private static Map<String, String> differentOnPurpose() {
+        Map<String, String> cases = new LinkedHashMap<>();
+        cases.put("configuration-objective-unknown", "an unknown objective keeps UnknownObjectiveException");
+        cases.put("configuration-solver-unknown", "an unknown solver keeps UnknownSolverException");
+        cases.put("container-access-direction-unknown", "an unknown direction keeps its own refusal");
+        cases.put("item-accepts-stacking-groups-entry-empty", "a set's index counts in code-point order");
+        cases.put("an-item-id-before-its-quantity", CONSTRUCTOR_FIRST);
+        cases.put("item-ids-before-containers", CONSTRUCTOR_FIRST);
+        cases.put("container-ids-before-fixed-placements", CONSTRUCTOR_FIRST);
+        for (String field : List.of("container.made_to_measure.increment.height",
+                "container.made_to_measure.increment.length", "container.made_to_measure.minimum.height",
+                "container.made_to_measure.minimum.length", "container.made_to_measure.minimum.width",
+                "container.obstacles.dimensions.length", "container.obstacles.origin.x",
+                "container.obstacles.origin.y", "container.obstacles.origin.z", "item.nesting_height")) {
+            cases.put(field + "=2^53 ticks", GEOMETRY_FIRST);
+        }
+        return cases;
+    }
 
     private static Map<String, String> notObjects() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -130,6 +149,20 @@ class RequestObjectsCorpusTest {
                 "configuration-boolean-before-effort-budget", "configuration-boolean-before-items")) {
             cases.put(name, BOOLEAN);
         }
+        for (String field : List.of("container.made_to_measure.tare_per_square_metre", "container.max_payload",
+                "container.max_stack_density", "container.tare_weight", "item.max_top_load", "item.weight")) {
+            cases.put(field + "=2^63 ticks", NOT_HELD);
+            cases.put(field + "=2^53 as a number", EXACT_LONG);
+        }
+        for (String name : List.of("item-side-beyond-native-integers", "item-side-vast-mixed-fraction",
+                "item-side-vast-with-a-unit-suffix", "item-side-whole-beyond-exact")) {
+            cases.put(name, NOT_HELD);
+        }
+        for (String value : List.of("empty-string", "false", "nonempty-list", "zero")) {
+            cases.put("obstacle-origin-" + value, NOT_A_BOX);
+            cases.put("obstacle-additional-origin-" + value, NOT_A_BOX);
+        }
+        cases.put("obstacle-additional-boxes-not-list", NOT_A_BOX);
         return cases;
     }
 

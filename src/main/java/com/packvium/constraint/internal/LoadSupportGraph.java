@@ -9,6 +9,7 @@ import com.packvium.domain.Item;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.Placement;
 import com.packvium.support.SortKey;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -114,12 +115,11 @@ public final class LoadSupportGraph {
                     retained.add(edge);
                 }
             }
-            long area = lowerUnit.box().overlapAreaXY(units.get(upperIndex).box());
             int insertAt = 0;
             while (insertAt < retained.size() && retained.get(insertAt).index() < lowerIndex) {
                 insertAt++;
             }
-            retained.add(insertAt, new ContactEdge(lowerIndex, area));
+            retained.add(insertAt, ContactEdge.between(lowerIndex, lowerUnit.box(), units.get(upperIndex).box()));
             supporters.set(upperIndex, List.copyOf(retained));
         }
         List<List<Integer>> children = new ArrayList<>(units.size());
@@ -304,8 +304,6 @@ public final class LoadSupportGraph {
                 && other.x2() == box.x2() && other.y2() == box.y2();
     }
 
-    private record SupportEntry(int index, AxisAlignedBox box, long area) {
-    }
 
     /**
      * Direct support for one active candidate: O(m) time and O(m) output space.
@@ -316,47 +314,58 @@ public final class LoadSupportGraph {
      * remainder and traversal decisions remain canonical.
      */
     public static DirectSupportView candidateView(List<Placement> placements, ItemInstance item, AxisAlignedBox box) {
-        List<SupportEntry> supporterEntries = new ArrayList<>();
-        SupportEntry nearestLower = null;
+        List<ContactEdge> supporterEntries = new ArrayList<>();
+        int nearestLower = -1;
         boolean nesting = item.item().nestingHeight().isPresent();
         for (int index = 0; index < placements.size(); index++) {
             Placement placement = placements.get(index);
             AxisAlignedBox other = placement.envelopeBox();
-            if (other.z2() == box.origin().z()) {
-                long area = other.overlapAreaXY(box);
-                if (area > 0) {
-                    supporterEntries.add(new SupportEntry(index, other, area));
-                }
+            if (other.z2() == box.origin().z() && other.overlapsXY(box)) {
+                supporterEntries.add(ContactEdge.between(index, other, box));
             }
             if (nesting && placement.instance().item().nestingHeight().isPresent()
                     && sameNestingColumn(placement, item, box)
                     && other.origin().z() < box.origin().z()
-                    && (nearestLower == null || other.origin().z() > nearestLower.box().origin().z())) {
-                nearestLower = new SupportEntry(index, other, 0);
+                    && (nearestLower < 0
+                            || other.origin().z() > placements.get(nearestLower).envelopeBox().origin().z())) {
+                nearestLower = index;
             }
         }
-        SupportEntry predecessor = nearestLower != null && nesting
-                && nearestLower.box().z2() - box.origin().z() == item.item().nestingHeight().get().ticks()
-                ? nearestLower : null;
-        if (predecessor != null) {
+        if (nearestLower >= 0
+                && placements.get(nearestLower).envelopeBox().z2() - box.origin().z()
+                        == item.item().nestingHeight().get().ticks()) {
+            AxisAlignedBox predecessor = placements.get(nearestLower).envelopeBox();
             supporterEntries.removeIf(entry -> sameNestingColumn(placements.get(entry.index()), item, box));
-            supporterEntries.add(insertionPoint(supporterEntries, predecessor.index()),
-                    new SupportEntry(predecessor.index(), predecessor.box(), predecessor.box().overlapAreaXY(box)));
+            supporterEntries.add(insertionPoint(supporterEntries, nearestLower),
+                    ContactEdge.between(nearestLower, predecessor, box));
         }
-        List<Integer> indexes = new ArrayList<>();
-        List<AxisAlignedBox> boxes = new ArrayList<>();
-        List<Long> areas = new ArrayList<>();
-        long totalArea = 0;
-        for (SupportEntry entry : supporterEntries) {
-            indexes.add(entry.index());
-            boxes.add(entry.box());
-            areas.add(entry.area());
-            totalArea = Math.addExact(totalArea, entry.area());
-        }
-        return new DirectSupportView(indexes, boxes, areas, totalArea);
+        return view(placements, supporterEntries);
     }
 
-    private static int insertionPoint(List<SupportEntry> entries, int index) {
+    /**
+     * The view of {@code edges}: their summed area in a {@code long} while it fits one, and
+     * exactly past it. O(s).
+     */
+    private static DirectSupportView view(List<Placement> placements, List<ContactEdge> edges) {
+        List<Integer> indexes = new ArrayList<>(edges.size());
+        List<AxisAlignedBox> boxes = new ArrayList<>(edges.size());
+        long totalArea = 0;
+        BigInteger wideTotal = null;
+        for (ContactEdge edge : edges) {
+            indexes.add(edge.index());
+            boxes.add(placements.get(edge.index()).envelopeBox());
+            if (wideTotal == null && !edge.wide() && totalArea <= Long.MAX_VALUE - edge.area()) {
+                totalArea += edge.area();
+            } else {
+                wideTotal = (wideTotal == null ? BigInteger.valueOf(totalArea) : wideTotal).add(edge.exactArea());
+            }
+        }
+        return wideTotal == null
+                ? new DirectSupportView(indexes, boxes, totalArea, null)
+                : new DirectSupportView(indexes, boxes, Long.MAX_VALUE, wideTotal);
+    }
+
+    private static int insertionPoint(List<ContactEdge> entries, int index) {
         int position = 0;
         while (position < entries.size() && entries.get(position).index() < index) {
             position++;

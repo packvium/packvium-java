@@ -59,6 +59,12 @@ public final class RequestRules {
     private static final List<String> ITEM_BOOLEANS = List.of("keep_upright", "stackable", "must_be_on_floor");
     private static final List<String> AXES = List.of("x", "y", "z");
     private static final String WEIGHT_UNIT = "g";
+    /** A length every engine holds exactly: 2^53 - 1 ticks. */
+    public static final BigInteger MAX_LENGTH_TICKS = MeasureReading.ceiling(Kind.LENGTH);
+    /** A weight, and every item's weight times its quantity plus the heaviest tare: a signed long. */
+    public static final BigInteger MAX_WEIGHT_TICKS = MeasureReading.ceiling(Kind.WEIGHT);
+    /** What one box may enclose, in cubic ticks: the largest volume a bound can sum. */
+    public static final BigInteger MAX_VOLUME_TICKS3 = BigInteger.TEN.pow(30);
     /** Container fields a flat bag refuses, in reporting order. */
     static final List<String> BAG_EXCLUSIONS = List.of("obstacles", "axles", "access_directions",
             "max_stack_density", "outer_dimensions", "void_fill_reserve_ratio", "made_to_measure");
@@ -85,6 +91,7 @@ public final class RequestRules {
             container(containers.get(index), "/containers/" + index, unit);
         }
         requireUniqueIds(identifiers(containers), "containers");
+        totalWeight(items, containers, unit);
     }
 
     /** The RFC 6901 pointer to one member, escaping {@code ~} and {@code /} in its name. */
@@ -244,7 +251,7 @@ public final class RequestRules {
         }
         Object obstacles = container.get("obstacles");
         if (obstacles != null) {
-            obstacles(obstacles, where + "/obstacles", unit);
+            obstacles(obstacles, where + "/obstacles", unit, sideTicks(container.get("inner_dimensions"), unit));
         }
         Object boundary = container.get("deformable_boundary");
         if (boundary != null) {
@@ -296,7 +303,8 @@ public final class RequestRules {
         for (String name : List.of("minimum", "increment", "outer_allowance")) {
             Object sides = machine.get(name);
             if (sides != null) {
-                dimensions(sides, field + "/" + name, unit);
+                // A made-to-measure step states its own rule for a zero side, below.
+                dimensions(sides, field + "/" + name, unit, false);
             }
         }
         optionalInteger(machine, "cost_per_square_metre_minor", field, 0);
@@ -358,10 +366,89 @@ public final class RequestRules {
     }
 
     private static void dimensions(Object raw, String where, String unit) {
+        dimensions(raw, where, unit, true);
+    }
+
+    /**
+     * A box's three sides, each a measure; a box that holds or is something has no empty side
+     * unless {@code positive} is false. What the sides enclose is held to the volume ceiling. O(1).
+     */
+    private static void dimensions(Object raw, String where, String unit, boolean positive) {
         Map<?, ?> sides = objectAt(raw, where);
         for (String side : SIDES) {
-            measure(required(sides, side, where), where + "/" + side, Kind.LENGTH, unit);
+            Object value = required(sides, side, where);
+            measure(value, where + "/" + side, Kind.LENGTH, unit);
+            if (positive && MeasureReading.ticks(value, Kind.LENGTH, unit) == 0) {
+                throw refuse("invalid_value", where + "/" + side, "must be positive");
+            }
         }
+        boxTicks(sideTicks(sides, unit), where);
+    }
+
+    /**
+     * A box's sides in ticks, held to the admission ceiling as the request spells them: each side,
+     * then what they enclose. Shared with the object path. O(1).
+     */
+    public static void boxTicks(long[] sides, String where) {
+        for (int axis = 0; axis < 3; axis++) {
+            lengthTicks(sides[axis], where + "/" + SIDES.get(axis));
+        }
+        BigInteger volume = BigInteger.valueOf(sides[0]).multiply(BigInteger.valueOf(sides[1]))
+                .multiply(BigInteger.valueOf(sides[2]));
+        if (volume.compareTo(MAX_VOLUME_TICKS3) > 0) {
+            throw refuse("above_maximum", where, "must enclose at most 10^30 cubic ticks");
+        }
+    }
+
+    /** A length held as ticks, against {@link #MAX_LENGTH_TICKS}. */
+    public static void lengthTicks(long ticks, String field) {
+        if (BigInteger.valueOf(ticks).compareTo(MAX_LENGTH_TICKS) > 0) {
+            throw refuse("above_maximum", field, "must be at most " + MAX_LENGTH_TICKS + " ticks");
+        }
+    }
+
+    /**
+     * Every item's weight times its quantity, plus the heaviest tare, against
+     * {@link #MAX_WEIGHT_TICKS}: no container's gross weight can pass it. Shared with the object
+     * path. O(items + containers).
+     */
+    public static void totalWeightTicks(List<long[]> weightsAndQuantities, List<Long> tares) {
+        BigInteger total = BigInteger.ZERO;
+        for (long[] entry : weightsAndQuantities) {
+            total = total.add(BigInteger.valueOf(entry[0]).multiply(BigInteger.valueOf(entry[1])));
+        }
+        long heaviest = 0;
+        for (long tare : tares) {
+            heaviest = Math.max(heaviest, tare);
+        }
+        if (total.add(BigInteger.valueOf(heaviest)).compareTo(MAX_WEIGHT_TICKS) > 0) {
+            throw refuse("above_maximum", "/items",
+                    "must weigh at most " + MAX_WEIGHT_TICKS + " ticks in all, with the heaviest tare");
+        }
+    }
+
+    /**
+     * The request's total weight, read from measures the rules above admitted. A null quantity is
+     * the default of one, as the engine reads it.
+     */
+    private static void totalWeight(List<?> items, List<?> containers, String unit) {
+        List<long[]> weights = new ArrayList<>(items.size());
+        for (Object raw : items) {
+            Map<?, ?> item = (Map<?, ?>) raw;
+            Object quantity = item.get("quantity");
+            weights.add(new long[] {weightOrZero(item, "weight"),
+                    quantity == null ? 1 : JsonValue.integer(quantity).orElseThrow()});
+        }
+        List<Long> tares = new ArrayList<>(containers.size());
+        for (Object raw : containers) {
+            tares.add(weightOrZero((Map<?, ?>) raw, "tare_weight"));
+        }
+        totalWeightTicks(weights, tares);
+    }
+
+    private static long weightOrZero(Map<?, ?> holder, String name) {
+        Object value = holder.get(name);
+        return value == null ? 0 : MeasureReading.ticks(value, Kind.WEIGHT, WEIGHT_UNIT);
     }
 
     /**
@@ -394,19 +481,45 @@ public final class RequestRules {
         optionalInteger(table, "fuel_surcharge_permille", where, 0);
     }
 
-    private static void obstacles(Object raw, String where, String unit) {
+    private static void obstacles(Object raw, String where, String unit, long[] inner) {
         List<?> entries = listAt(raw, where);
         for (int index = 0; index < entries.size(); index++) {
             String at = where + "/" + index;
             Map<?, ?> obstacle = objectAt(entries.get(index), at);
-            Object origin = obstacle.get("origin");
-            if (origin != null) {
-                Map<?, ?> point = objectAt(origin, at + "/origin");
-                for (String axis : AXES) {
-                    optionalMeasure(point, axis, at + "/origin", Kind.LENGTH, unit);
+            placedBox(obstacle, at, unit, inner);
+            Object extra = obstacle.get("additional_boxes");
+            if (extra != null) {
+                String boxes = at + "/additional_boxes";
+                List<?> parts = listAt(extra, boxes);
+                for (int position = 0; position < parts.size(); position++) {
+                    String part = boxes + "/" + position;
+                    placedBox(objectAt(parts.get(position), part), part, unit, inner);
                 }
             }
-            dimensions(required(obstacle, "dimensions", at), at + "/dimensions", unit);
+        }
+    }
+
+    /**
+     * An optional {@code origin} and required {@code dimensions}: an obstacle, or one more box of
+     * it, which lies inside the container. Each start and side is at most 2^53 - 1 ticks, so their
+     * sum fits a {@code long}. O(1).
+     */
+    private static void placedBox(Map<?, ?> box, String at, String unit, long[] inner) {
+        Map<?, ?> point = Map.of();
+        if (box.get("origin") != null) {
+            point = objectAt(box.get("origin"), at + "/origin");
+            for (String axis : AXES) {
+                optionalMeasure(point, axis, at + "/origin", Kind.LENGTH, unit);
+            }
+        }
+        dimensions(required(box, "dimensions", at), at + "/dimensions", unit);
+        long[] sides = sideTicks(box.get("dimensions"), unit);
+        for (int axis = 0; axis < 3; axis++) {
+            Object start = point.get(AXES.get(axis));
+            long from = start == null ? 0 : MeasureReading.ticks(start, Kind.LENGTH, unit);
+            if (from + sides[axis] > inner[axis]) {
+                throw refuse("invalid_value", at, "lies outside inner_dimensions");
+            }
         }
     }
 
@@ -455,10 +568,14 @@ public final class RequestRules {
         return JsonValue.wholeNumber(number).compareTo(BigInteger.valueOf(bound));
     }
 
-    /** A measure is an integer, a string or {@code {value, unit}}, and never negative. */
+    /**
+     * A measure is an integer, a string or {@code {value, unit}}, and never negative; a length is
+     * at most {@link #MAX_LENGTH_TICKS} and a weight at most {@link #MAX_WEIGHT_TICKS}.
+     */
     private static void measure(Object value, String field, Kind kind, String unit) {
         boolean scalar = value instanceof Long || value instanceof BigInteger || value instanceof String
-                || (value instanceof BigDecimal && JsonValue.integer(value).isPresent());
+                || (value instanceof BigDecimal
+                        && (JsonValue.integer(value).isPresent() || MeasureReading.isWholeBeyondExact(value)));
         if (!scalar && !(value instanceof Map)) {
             throw refuse("wrong_type", field, "must be a measure");
         }
@@ -471,6 +588,10 @@ public final class RequestRules {
                 throw refuse("invalid_unit", field, "has an unknown unit " + CanonicalJson.spelling(stated));
             }
         }
+        Object amount = value instanceof Map<?, ?> object ? object.get("value") : value;
+        if (MeasureReading.isWholeBeyondExact(amount)) {
+            wholeBeyondExact(amount, field, kind);
+        }
         Verdict verdict = MeasureReading.verdict(value, kind, unit);
         if (verdict == Verdict.NEGATIVE) {
             throw refuse("negative_measure", field, "cannot be negative");
@@ -478,6 +599,26 @@ public final class RequestRules {
         if (verdict == Verdict.UNREADABLE) {
             throw refuse("wrong_type", field, "must be a measure");
         }
+        BigInteger ceiling = MeasureReading.ceiling(kind);
+        if (verdict == Verdict.TOO_LARGE
+                || BigInteger.valueOf(MeasureReading.ticks(value, kind, unit)).compareTo(ceiling) > 0) {
+            throw refuse("above_maximum", field, "must be at most " + ceiling + " ticks");
+        }
+    }
+
+    /**
+     * Past 2^53 - 1 a JSON number is the same whole number to every engine however its parser
+     * stored it, and its ticks are past the length ceiling in every unit. JavaScript has already
+     * rounded such a number before it reads it, so a weight that large is written as a string.
+     */
+    private static void wholeBeyondExact(Object amount, String field, Kind kind) {
+        if (JsonValue.wholeNumber(amount).signum() < 0) {
+            throw refuse("negative_measure", field, "cannot be negative");
+        }
+        if (kind == Kind.LENGTH) {
+            throw refuse("above_maximum", field, "must be at most " + MAX_LENGTH_TICKS + " ticks");
+        }
+        throw refuse("invalid_value", field, "must be written as a string past " + CanonicalJson.MAX_EXACT_MAGNITUDE);
     }
 
     static void oneOf(Object value, String field, List<String> allowed) {

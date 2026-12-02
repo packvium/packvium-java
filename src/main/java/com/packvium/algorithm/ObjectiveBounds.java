@@ -87,7 +87,7 @@ public final class ObjectiveBounds {
     public record NormalisedContainer(
             BigInteger usable,
             BigInteger inner,
-            long baseArea,
+            BigInteger baseArea,
             long height,
             Optional<Long> payload,
             Optional<Long> maxItems,
@@ -236,7 +236,7 @@ public final class ObjectiveBounds {
             normalisedContainers.add(new NormalisedContainer(
                     VolumeReserve.usable(container),
                     container.innerDimensions().volume(),
-                    container.innerDimensions().baseAreaTicks(),
+                    container.innerDimensions().baseArea(),
                     container.innerDimensions().height().ticks(),
                     container.maxPayload().map(Weight::ticks),
                     container.maxItems(),
@@ -433,20 +433,20 @@ public final class ObjectiveBounds {
         if (shrinks || opened <= 0 || containers.isEmpty()) {
             return BigInteger.ZERO;
         }
-        long widest = Long.MIN_VALUE;
+        BigInteger widest = null;
         long tallest = Long.MIN_VALUE;
         for (NormalisedContainer container : containers) {
-            widest = Math.max(widest, container.baseArea());
+            widest = widest == null ? container.baseArea() : widest.max(container.baseArea());
             tallest = Math.max(tallest, container.height());
         }
-        if (widest <= 0 || tallest <= 0) {
+        if (widest.signum() <= 0 || tallest <= 0) {
             return BigInteger.ZERO;
         }
         BigInteger required = BigInteger.ZERO;
         if (placed > 0) {
             BigInteger total = sum(volumes.subList(0, (int) placed));
             if (total.signum() > 0) {
-                required = ceilDiv(total, BigInteger.valueOf(widest));
+                required = ceilDiv(total, widest);
             }
         }
         BigInteger ratio = required.multiply(BIG_PPM).divide(BigInteger.valueOf(tallest));

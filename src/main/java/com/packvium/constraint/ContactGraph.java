@@ -20,7 +20,7 @@ import java.util.Map;
  * which is contract: the load split hands its rounding remainder to the last edge.
  */
 public final class ContactGraph {
-    private static final Comparator<long[]> BY_INDEX = Comparator.comparingLong(match -> match[0]);
+    private static final Comparator<ContactEdge> BY_INDEX = Comparator.comparingInt(ContactEdge::index);
 
     private final List<List<ContactEdge>> supporters;
     private final List<List<Integer>> children;
@@ -77,19 +77,16 @@ public final class ContactGraph {
                     ignored -> new ContactLevelIndex(size, candidates));
             // The load split hands the rounding remainder to whichever edge is *last*, so this
             // must land in ascending otherIndex order, not the spatial hash's cell order.
-            List<long[]> matches = new ArrayList<>();
+            List<ContactEdge> matches = new ArrayList<>();
             for (ContactLevelIndex.Entry entry : level.near(box)) {
-                if (entry.index() == index) {
-                    continue;
+                if (entry.index() != index && entry.box().overlapsXY(box)) {
+                    matches.add(ContactEdge.between(entry.index(), entry.box(), box));
                 }
-                matches.add(new long[] {entry.index(), entry.box().overlapAreaXY(box)});
             }
             matches.sort(BY_INDEX);
-            for (long[] match : matches) {
-                if (match[1] > 0) {
-                    supporterLists.get(index).add(new ContactEdge((int) match[0], match[1]));
-                    childLists.get((int) match[0]).add(index);
-                }
+            for (ContactEdge match : matches) {
+                supporterLists.get(index).add(match);
+                childLists.get(match.index()).add(index);
             }
         }
         this.supporters = freeze(supporterLists);
@@ -139,24 +136,25 @@ public final class ContactGraph {
         }
         // Both queries run before the copy so that any level index they build lands on this
         // graph first and the copy inherits it.
-        List<long[]> below = matches(byTop, topIndexes, box.origin().z(), box);
-        List<long[]> above = matches(byBottom, bottomIndexes, box.z2(), box);
+        List<ContactEdge> below = matches(byTop, topIndexes, box.origin().z(), box);
+        List<ContactEdge> above = matches(byBottom, bottomIndexes, box.z2(), box);
 
         List<List<ContactEdge>> nextSupporters = new ArrayList<>(supporters);
         List<List<Integer>> nextChildren = new ArrayList<>(children);
         List<ContactEdge> ownSupporters = new ArrayList<>();
-        for (long[] match : below) {
-            int other = (int) match[0];
-            ownSupporters.add(new ContactEdge(other, match[1]));
+        for (ContactEdge match : below) {
+            int other = match.index();
+            ownSupporters.add(match);
             nextChildren.set(other, appended(nextChildren.get(other), index));
         }
         // Their supporter lists gain the new index, larger than every index already in them,
         // so ascending order is preserved by appending.
         List<Integer> ownChildren = new ArrayList<>();
-        for (long[] match : above) {
-            int other = (int) match[0];
+        for (ContactEdge match : above) {
+            int other = match.index();
             ownChildren.add(other);
-            nextSupporters.set(other, appended(nextSupporters.get(other), new ContactEdge(index, match[1])));
+            nextSupporters.set(other, appended(nextSupporters.get(other),
+                    new ContactEdge(index, match.area(), match.wideArea())));
         }
         nextSupporters.add(List.copyOf(ownSupporters));
         nextChildren.add(List.copyOf(ownChildren));
@@ -180,19 +178,18 @@ public final class ContactGraph {
                 nextTopIndexes, nextBottomIndexes);
     }
 
-    /** Every box on {@code plane} overlapping {@code box} in XY, as {index, area}, ascending by index. */
-    private List<long[]> matches(Map<Long, List<ContactLevelIndex.Entry>> buckets,
+    /** Every box on {@code plane} overlapping {@code box} in XY, as an edge to it, ascending by index. */
+    private List<ContactEdge> matches(Map<Long, List<ContactLevelIndex.Entry>> buckets,
             Map<Long, ContactLevelIndex> cache, long plane, AxisAlignedBox box) {
         List<ContactLevelIndex.Entry> bucket = buckets.get(plane);
         if (bucket == null) {
             return List.of();
         }
         ContactLevelIndex level = cache.computeIfAbsent(plane, ignored -> new ContactLevelIndex(cell, bucket));
-        List<long[]> found = new ArrayList<>();
+        List<ContactEdge> found = new ArrayList<>();
         for (ContactLevelIndex.Entry entry : level.near(box)) {
-            long area = entry.box().overlapAreaXY(box);
-            if (area > 0) {
-                found.add(new long[] {entry.index(), area});
+            if (entry.box().overlapsXY(box)) {
+                found.add(ContactEdge.between(entry.index(), entry.box(), box));
             }
         }
         found.sort(BY_INDEX);

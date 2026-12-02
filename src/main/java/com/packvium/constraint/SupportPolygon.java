@@ -1,6 +1,7 @@
 package com.packvium.constraint;
 
 import com.packvium.domain.AxisAlignedBox;
+import com.packvium.support.ExactInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -21,9 +22,12 @@ public final class SupportPolygon {
     private SupportPolygon() {
     }
 
-    private static long cross(Point2D o, Point2D a, Point2D b) {
-        return Math.subtractExact(Math.multiplyExact(a.x() - o.x(), b.y() - o.y()),
-                Math.multiplyExact(a.y() - o.y(), b.x() - o.x()));
+    /**
+     * The sign of the cross product of {@code o->a} and {@code o->b}, exactly: doubled
+     * coordinates reach 2^55, so the products themselves can pass a long. O(1).
+     */
+    private static int cross(Point2D o, Point2D a, Point2D b) {
+        return ExactInteger.compareProducts(a.x() - o.x(), b.y() - o.y(), a.y() - o.y(), b.x() - o.x());
     }
 
     /**

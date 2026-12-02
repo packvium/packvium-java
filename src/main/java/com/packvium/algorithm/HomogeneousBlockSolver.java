@@ -3,8 +3,6 @@ package com.packvium.algorithm;
 import com.packvium.config.PackingConfig;
 import com.packvium.config.SolverProfile;
 import com.packvium.constraint.PlacementConstraint;
-import com.packvium.constraint.internal.DirectSupportView;
-import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
 import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
@@ -16,6 +14,7 @@ import com.packvium.domain.Point;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.ShapeType;
 import com.packvium.extension.DefaultCandidateScorer;
+import com.packvium.support.ExactInteger;
 import com.packvium.support.SortKey;
 import com.packvium.unit.Weight;
 import java.math.BigInteger;
@@ -489,43 +488,75 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
     /**
      * The block's first {@code chosen.size()} members, x fastest, then y, then z: a layer is filled
      * before the one above it, so a member above the bottom layer rests on the member beneath it.
+     * The boxes whose top is the block's base plane and that reach under its footprint are found
+     * once, in O(P), so each bottom-layer member sums its support over those S boxes alone:
+     * O(P + members x S), where asking the whole scene per member was O(members x P).
      */
     private static void commit(ContainerState state, Block block, List<ItemInstance> chosen, PackingConfig config,
             SearchStats stats) {
         long clearance = config.clearance().ticks();
         Point origin = block.space().origin();
+        Dimensions envelope = block.envelope();
+        long dx = envelope.length().ticks();
+        long dy = envelope.width().ticks();
+        long dz = envelope.height().ticks();
+        List<AxisAlignedBox> supporters = origin.z() > 0 && !chosen.isEmpty()
+                ? baseSupporters(state, new AxisAlignedBox(origin,
+                        Dimensions.ofTicks(block.nx() * dx, block.ny() * dy, dz)))
+                : List.of();
         long perLayer = block.nx() * block.ny();
         for (int index = 0; index < chosen.size(); index++) {
             long x = index % block.nx();
             long y = index / block.nx() % block.ny();
             long z = index / perLayer;
-            Point point = new Point(origin.x() + x * block.envelope().length().ticks(),
-                    origin.y() + y * block.envelope().width().ticks(),
-                    origin.z() + z * block.envelope().height().ticks());
+            Point point = new Point(origin.x() + x * dx, origin.y() + y * dy, origin.z() + z * dz);
             Point position = new Point(point.x() + clearance, point.y() + clearance, point.z() + clearance);
             ItemInstance member = chosen.get(index);
             // Above its bottom layer a member rests on an identical footprint; the bottom layer
             // rests on whatever is there.
-            double support = z == 0 ? memberSupport(state, member, point, block.envelope()) : 1.0;
+            double support = z == 0 && origin.z() > 0
+                    ? memberSupport(supporters, new AxisAlignedBox(point, envelope))
+                    : 1.0;
             state.addDirect(new Placement(member, position, block.rotation(), block.physical(),
-                    point, block.envelope(), support, Weight.ZERO));
+                    point, envelope, support, Weight.ZERO));
             stats.candidatesEvaluated++;
             stats.placementsAttempted++;
         }
     }
 
-    /**
-     * The share of a member's base that rests on the floor or on a box beneath it. O(P) over the
-     * container's placements, once per bottom-layer member.
-     */
-    private static double memberSupport(ContainerState state, ItemInstance instance, Point point,
-            Dimensions envelope) {
-        if (point.z() == 0) {
-            return 1.0;
+    /** The placed envelopes whose top is {@code footprint}'s base plane and that reach under it. O(P). */
+    private static List<AxisAlignedBox> baseSupporters(ContainerState state, AxisAlignedBox footprint) {
+        List<AxisAlignedBox> supporters = new ArrayList<>();
+        for (Placement existing : state.placements) {
+            AxisAlignedBox other = existing.envelopeBox();
+            if (other.z2() == footprint.origin().z() && other.overlapsXY(footprint)) {
+                supporters.add(other);
+            }
         }
-        DirectSupportView support = LoadSupportGraph.candidateView(state.placements, instance,
-                new AxisAlignedBox(point, envelope));
-        return (double) support.supportingArea() / envelope.baseAreaTicks();
+        return supporters;
+    }
+
+    /** The share of a bottom-layer member's base resting on {@code supporters}, exactly rounded. O(S). */
+    private static double memberSupport(List<AxisAlignedBox> supporters, AxisAlignedBox member) {
+        long narrow = 0;
+        BigInteger wide = null;
+        for (AxisAlignedBox other : supporters) {
+            if (!other.overlapsXY(member)) {
+                continue;
+            }
+            BigInteger large = other.wideOverlapAreaXY(member);
+            long area = large == null ? other.overlapAreaXY(member) : 0;
+            if (wide == null && large == null && narrow <= Long.MAX_VALUE - area) {
+                narrow += area;
+            } else {
+                wide = (wide == null ? BigInteger.valueOf(narrow) : wide).add(large != null ? large : BigInteger.valueOf(area));
+            }
+        }
+        Dimensions base = member.dimensions();
+        if (wide == null && base.baseAreaFitsLong()) {
+            return ExactInteger.quotient(narrow, base.baseAreaTicks());
+        }
+        return ExactInteger.quotient(wide == null ? BigInteger.valueOf(narrow) : wide, base.baseArea());
     }
 
     /** Which lead a round ranks blocks by: the most pieces, or the most volume. */

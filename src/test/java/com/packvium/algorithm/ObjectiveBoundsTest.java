@@ -160,7 +160,7 @@ class ObjectiveBoundsTest {
     @Test
     void refusesASaturatedContainerCount() {
         List<NormalisedInstance> instances = Collections.nCopies(3, instance("900000000000000000000000000"));
-        NormalisedContainer unit = new NormalisedContainer(BigInteger.ONE, BigInteger.ONE, 100, 10,
+        NormalisedContainer unit = new NormalisedContainer(BigInteger.ONE, BigInteger.ONE, BigInteger.valueOf(100), 10,
                 Optional.empty(), Optional.empty(), Optional.empty(), 1);
         BoundOverflowException refusal = assertThrows(BoundOverflowException.class,
                 () -> ObjectiveBounds.fromNormalised(instances, List.of(unit)));
@@ -237,7 +237,7 @@ class ObjectiveBoundsTest {
             containers.add(new NormalisedContainer(
                     new BigInteger((String) container.get("usable")),
                     new BigInteger((String) container.get("inner")),
-                    (Long) container.get("base_area"),
+                    new BigInteger(container.get("base_area").toString()),
                     (Long) container.get("height"),
                     optionalLong(container.get("payload")),
                     optionalLong(container.get("max_items")),
@@ -256,7 +256,7 @@ class ObjectiveBoundsTest {
     }
 
     private static NormalisedContainer container(String volume, Optional<Long> quantity, long cost) {
-        return new NormalisedContainer(new BigInteger(volume), new BigInteger(volume), 100, 10,
+        return new NormalisedContainer(new BigInteger(volume), new BigInteger(volume), BigInteger.valueOf(100), 10,
                 Optional.empty(), Optional.empty(), quantity, cost);
     }
 

@@ -343,13 +343,10 @@ public final class RequestDecoder {
         return new AxisAlignedBox(corner, dimensions(box.required("dimensions"), unit));
     }
 
+    /** A coordinate; an absent or null one is zero. */
     private static long coordinate(Fields origin, String axis, String unit) {
-        if (origin.members().containsKey(axis) && origin.raw(axis) == null) {
-            // The reference reads a present null as the text `None`, which its decimal parser
-            // refuses with this message.
-            throw new ObjectRefusal("wrong_type", "invalid decimal or fraction: None");
-        }
-        return Length.parse(origin.has(axis) ? origin.raw(axis) : 0L, unit).ticks();
+        Object value = origin.raw(axis);
+        return Length.parse(value == null ? 0L : value, unit).ticks();
     }
 
     private static Map<String, Long> tagLimits(Fields limits) {

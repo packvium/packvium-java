@@ -208,8 +208,7 @@ public final class FixedPlacementAdmission {
             return 1.0;
         }
         AxisAlignedBox box = new AxisAlignedBox(placement.envelopeOrigin(), placement.envelopeDimensions());
-        long area = LoadSupportGraph.candidateView(others, placement.instance(), box).supportingArea();
-        return (double) area / placement.envelopeDimensions().baseAreaTicks();
+        return LoadSupportGraph.candidateView(others, placement.instance(), box).ratio(placement.envelopeDimensions());
     }
 
     private static void requireValidAlone(PackingRequest request, List<PackedContainer> packed,

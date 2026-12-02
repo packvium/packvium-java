@@ -6,14 +6,17 @@ import com.packvium.domain.Dimensions;
 import com.packvium.domain.Item;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.LatticeSummary;
+import com.packvium.domain.Nesting;
 import com.packvium.domain.OrientedDimensions;
 import com.packvium.domain.Placement;
 import com.packvium.domain.Point;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.ShapeType;
 import com.packvium.extension.DefaultCandidateScorer;
+import com.packvium.support.ExactInteger;
 import com.packvium.support.SortKey;
 import com.packvium.unit.Weight;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -174,8 +177,7 @@ public final class GridSolver implements SingleContainerSolver {
             long nx = inner.length().ticks() / envelope.length().ticks();
             long ny = inner.width().ticks() / envelope.width().ticks();
             long layerStep = envelope.height().ticks() - nestingTicks;
-            long innerHeight = inner.height().ticks();
-            long nz = innerHeight < envelope.height().ticks() ? 0 : (innerHeight - envelope.height().ticks()) / layerStep + 1;
+            long nz = Nesting.columnLayers(inner.height().ticks(), envelope.height().ticks(), nestingTicks);
             if (singleLayer) {
                 nz = Math.min(nz, 1);
             }
@@ -190,28 +192,31 @@ public final class GridSolver implements SingleContainerSolver {
             if (prototype.maxStackedItems().isPresent()) {
                 nz = Math.min(nz, prototype.maxStackedItems().get() + 1);
             }
-            long capacity = capacity(container, prototype, Math.multiplyExact(Math.multiplyExact(nx, ny), nz));
-            SortKey score = SortKey.of(-capacity, envelope.volume(), oriented.rotation().name());
+            // Exact: tiny items in a vast container have more lattice slots than a long holds.
+            BigInteger capacity = capacity(container, prototype,
+                    BigInteger.valueOf(nx).multiply(BigInteger.valueOf(ny)).multiply(BigInteger.valueOf(nz)));
+            SortKey score = SortKey.of(capacity.negate(), envelope.volume(), oriented.rotation().name());
             if (bestScore == null || score.compareTo(bestScore) < 0) {
                 bestScore = score;
-                best = new Lattice(oriented.rotation(), physical, envelope, nx, ny, layerStep, capacity);
+                best = new Lattice(oriented.rotation(), physical, envelope, nx, ny, layerStep,
+                        capacity.min(BigInteger.valueOf(Long.MAX_VALUE)).longValueExact(), nestingTicks);
             }
         }
         return best;
     }
 
-    private static long capacity(Container container, Item prototype, long cells) {
-        long capacity = cells;
+    private static BigInteger capacity(Container container, Item prototype, BigInteger cells) {
+        BigInteger capacity = cells;
         if (container.maxItems().isPresent()) {
-            capacity = Math.min(capacity, container.maxItems().get());
+            capacity = capacity.min(BigInteger.valueOf(container.maxItems().get()));
         }
         if (container.maxPayload().isPresent() && prototype.weight().ticks() > 0) {
-            capacity = Math.min(capacity, container.maxPayload().get().ticks() / prototype.weight().ticks());
+            capacity = capacity.min(BigInteger.valueOf(container.maxPayload().get().ticks() / prototype.weight().ticks()));
         }
         for (String tag : prototype.tags()) {
             Long limit = container.tagLimits().get(tag);
             if (limit != null) {
-                capacity = Math.min(capacity, limit);
+                capacity = capacity.min(BigInteger.valueOf(limit));
             }
         }
         return capacity;
@@ -222,6 +227,8 @@ public final class GridSolver implements SingleContainerSolver {
         long clearance = config.clearance().ticks();
         Dimensions physical = lattice.physical();
         long placed = 0;
+        // Past a long a layer holds more slots than any item list, so every index is in layer 0.
+        long perLayer = ExactInteger.productFits(lattice.nx(), lattice.ny()) ? lattice.nx() * lattice.ny() : Long.MAX_VALUE;
         for (int index = 0; index < total; index++) {
             if (deadline.expired()) {
                 break;
@@ -230,9 +237,9 @@ public final class GridSolver implements SingleContainerSolver {
             stats.candidatePointsConsidered++;
             long x = index % lattice.nx();
             long y = index / lattice.nx() % lattice.ny();
-            long z = index / (lattice.nx() * lattice.ny());
+            long z = index / perLayer;
             Point point = new Point(x * lattice.envelope().length().ticks(), y * lattice.envelope().width().ticks(),
-                    z * lattice.layerStep());
+                    Nesting.columnLayerZ(z, lattice.envelope().height().ticks(), lattice.nestingTicks()));
             Point position = new Point(point.x() + clearance, point.y() + clearance, point.z() + clearance);
             // A mixed-declared-type lattice shares footprints, not rotation labels, so the stored
             // rotation is looked up per item.
@@ -250,6 +257,6 @@ public final class GridSolver implements SingleContainerSolver {
     }
 
     private record Lattice(Rotation rotation, Dimensions physical, Dimensions envelope, long nx, long ny,
-            long layerStep, long capacity) {
+            long layerStep, long capacity, long nestingTicks) {
     }
 }

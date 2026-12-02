@@ -37,13 +37,18 @@ public final class Compression {
      * uncompressed one, which compression never changes.
      */
     public static Pressure pressure(long topLoadTicks, long footprintAreaTicks) {
-        if (footprintAreaTicks <= 0) {
+        return pressure(topLoadTicks, big(footprintAreaTicks));
+    }
+
+    /** {@link #pressure(long, long)} over a footprint of any size. */
+    public static Pressure pressure(long topLoadTicks, BigInteger footprintAreaTicks) {
+        if (footprintAreaTicks.signum() <= 0) {
             throw new IllegalArgumentException("footprint area must be positive");
         }
         BigInteger metre = BigInteger.valueOf(Length.TICKS_PER_MM * 1000);
         BigInteger numerator = big(topLoadTicks).multiply(big(GRAVITY_NUMERATOR)).multiply(metre.multiply(metre));
         BigInteger denominator = big(Weight.TICKS_PER_KG).multiply(big(GRAVITY_DENOMINATOR))
-                .multiply(big(PASCALS_PER_KILOPASCAL).multiply(big(footprintAreaTicks)));
+                .multiply(big(PASCALS_PER_KILOPASCAL).multiply(footprintAreaTicks));
         return new Pressure(numerator, denominator);
     }
 

@@ -7,6 +7,7 @@ import com.packvium.constraint.Violation;
 import com.packvium.domain.AxisAlignedBox;
 import com.packvium.domain.Compression;
 import com.packvium.support.Arithmetic;
+import com.packvium.support.ExactInteger;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,26 +58,46 @@ public final class LoadAnalysis {
         long[] loads = new long[count];
         for (int upperIndex : graph.descending()) {
             List<ContactEdge> supports = graph.supporters(upperIndex);
-            long totalArea = 0;
-            for (ContactEdge edge : supports) {
-                totalArea = Math.addExact(totalArea, edge.area());
-            }
-            if (totalArea == 0) {
+            if (supports.isEmpty()) {
                 continue;
             }
             long downward = Math.addExact(units.get(upperIndex).weightTicks(), loads[upperIndex]);
+            long totalArea = narrowTotal(supports);
+            BigInteger wideTotal = totalArea < 0 ? wideTotal(supports) : null;
             long assigned = 0;
             int last = supports.size() - 1;
             for (int position = 0; position < supports.size(); position++) {
                 ContactEdge edge = supports.get(position);
                 long share = position == last
                         ? downward - assigned
-                        : Arithmetic.mulDiv(downward, edge.area(), totalArea);
+                        : wideTotal == null
+                                ? Arithmetic.mulDiv(downward, edge.area(), totalArea)
+                                : BigInteger.valueOf(downward).multiply(edge.exactArea()).divide(wideTotal).longValueExact();
                 assigned = Math.addExact(assigned, share);
                 loads[edge.index()] = Math.addExact(loads[edge.index()], share);
             }
         }
         return loads;
+    }
+
+    /** The edges' summed contact area, or -1 when it is past a long. O(s). */
+    private static long narrowTotal(List<ContactEdge> supports) {
+        long total = 0;
+        for (ContactEdge edge : supports) {
+            if (edge.wide() || total > Long.MAX_VALUE - edge.area()) {
+                return -1;
+            }
+            total += edge.area();
+        }
+        return total;
+    }
+
+    private static BigInteger wideTotal(List<ContactEdge> supports) {
+        BigInteger total = BigInteger.ZERO;
+        for (ContactEdge edge : supports) {
+            total = total.add(edge.exactArea());
+        }
+        return total;
     }
 
     public Optional<Violation> overloaded() {
@@ -109,7 +130,8 @@ public final class LoadAnalysis {
                 continue;
             }
             AxisAlignedBox box = unit.box();
-            long footprint = Math.multiplyExact(box.x2() - box.origin().x(), box.y2() - box.origin().y());
+            BigInteger footprint = unit.footprintTicks2()
+                    .orElseGet(() -> ExactInteger.product(box.x2() - box.origin().x(), box.y2() - box.origin().y()));
             if (Compression.exceeds(Compression.pressure(loads[index], footprint),
                     unit.maxCompressionPressureKpa().get())) {
                 return Optional.of(new Violation("crush_violation", unit.label()));
@@ -201,7 +223,7 @@ public final class LoadAnalysis {
             LoadUnit unit = units.get(index);
             BigInteger bearing = BigInteger.valueOf(Math.addExact(unit.weightTicks(), loads[index]))
                     .multiply(squareMetre);
-            BigInteger allowed = limit.multiply(BigInteger.valueOf(unit.box().dimensions().baseAreaTicks()));
+            BigInteger allowed = limit.multiply(unit.box().dimensions().baseArea());
             if (bearing.compareTo(allowed) > 0) {
                 return Optional.of(new Violation("stack_density_exceeded", unit.label()));
             }

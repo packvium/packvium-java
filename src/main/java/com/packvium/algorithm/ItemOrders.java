@@ -76,7 +76,7 @@ final class ItemOrders {
         List<Strategy> largeFirst = new ArrayList<>();
         largeFirst.add(new Strategy("volume", item -> key(item, config, item.dimensions().volume().negate(),
                 -item.dimensions().maxEdge(), -item.weight().ticks(), item.id())));
-        largeFirst.add(new Strategy("base_area", item -> key(item, config, -item.dimensions().baseAreaTicks(),
+        largeFirst.add(new Strategy("base_area", item -> key(item, config, item.dimensions().descendingBaseAreaKey(),
                 item.dimensions().volume().negate(), item.id())));
         largeFirst.add(new Strategy("weight", item -> key(item, config, -item.weight().ticks(),
                 item.dimensions().volume().negate(), item.id())));

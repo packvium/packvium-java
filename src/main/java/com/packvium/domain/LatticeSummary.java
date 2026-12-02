@@ -1,5 +1,6 @@
 package com.packvium.domain;
 
+import com.packvium.support.ExactInteger;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,8 +38,12 @@ public record LatticeSummary(
         }
     }
 
+    /**
+     * Slots per layer; past a long a tiny item in a vast container has more of them than any
+     * count, so the saturated value divides every count the same way. O(1).
+     */
     private long perLayer() {
-        return Math.multiplyExact(nx, ny);
+        return ExactInteger.productFits(nx, ny) ? nx * ny : Long.MAX_VALUE;
     }
 
     public long fullLayers() {
@@ -68,8 +73,12 @@ public record LatticeSummary(
         return Math.addExact(Math.multiplyExact(topLayerIndex, layerStep), envelope.height().ticks());
     }
 
-    private static long triangular(long n) {
-        return Math.multiplyExact(n, n - 1) / 2;
+    private static BigInteger triangular(long n) {
+        return big(n).multiply(big(n - 1)).shiftRight(1);
+    }
+
+    private static BigInteger big(long value) {
+        return BigInteger.valueOf(value);
     }
 
     /**
@@ -87,26 +96,26 @@ public record LatticeSummary(
         long remainder = remainder();
         long rowsInPartial = remainder / nx;
         long extraCols = remainder % nx;
-        long sumX = Math.addExact(Math.addExact(
-                Math.multiplyExact(Math.multiplyExact(fullLayers, ny), triangular(nx)),
-                Math.multiplyExact(rowsInPartial, triangular(nx))), triangular(extraCols));
-        long sumY = Math.addExact(Math.addExact(
-                Math.multiplyExact(Math.multiplyExact(fullLayers, nx), triangular(ny)),
-                Math.multiplyExact(nx, triangular(rowsInPartial))), Math.multiplyExact(extraCols, rowsInPartial));
+        // Exact throughout: a lattice index sum times a doubled pitch passes a long long before
+        // the container does.
+        BigInteger sumX = big(fullLayers).multiply(big(ny)).multiply(triangular(nx))
+                .add(big(rowsInPartial).multiply(triangular(nx))).add(triangular(extraCols));
+        BigInteger sumY = big(fullLayers).multiply(big(nx)).multiply(triangular(ny))
+                .add(big(nx).multiply(triangular(rowsInPartial))).add(big(extraCols).multiply(big(rowsInPartial)));
         BigInteger weight = BigInteger.valueOf(weightTicks);
-        BigInteger doubledWeightedX = weight.multiply(BigInteger.valueOf(doubledAxisSum(
-                envelope.length().ticks(), sumX, physical.length().ticks())));
-        BigInteger doubledWeightedY = weight.multiply(BigInteger.valueOf(doubledAxisSum(
-                envelope.width().ticks(), sumY, physical.width().ticks())));
+        BigInteger doubledWeightedX = weight.multiply(doubledAxisSum(
+                envelope.length().ticks(), sumX, physical.length().ticks()));
+        BigInteger doubledWeightedY = weight.multiply(doubledAxisSum(
+                envelope.width().ticks(), sumY, physical.width().ticks()));
         BigInteger totalWeight = BigInteger.valueOf(totalWeightTicks());
         long offsetX = CentreOfMass.axisOffsetPpm(doubledWeightedX, totalWeight, innerLengthTicks);
         long offsetY = CentreOfMass.axisOffsetPpm(doubledWeightedY, totalWeight, innerWidthTicks);
         return Math.max(offsetX, offsetY);
     }
 
-    private long doubledAxisSum(long step, long indexSum, long dimension) {
-        return Math.addExact(Math.multiplyExact(Math.multiplyExact(2, step), indexSum),
-                Math.multiplyExact(count, Math.addExact(Math.multiplyExact(2, clearanceTicks), dimension)));
+    /** {@code 2 * step * indexSum + count * (2 * clearance + dimension)}, exactly. */
+    private BigInteger doubledAxisSum(long step, BigInteger indexSum, long dimension) {
+        return big(2 * step).multiply(indexSum).add(big(count).multiply(big(2 * clearanceTicks + dimension)));
     }
 
     /** The exact Placement list the per-item loop would have produced, from {@code items[0:count]}. O(count). */
@@ -115,7 +124,7 @@ public record LatticeSummary(
         for (long index = 0; index < count; index++) {
             long x = index % nx;
             long y = (index / nx) % ny;
-            long z = index / (nx * ny);
+            long z = index / perLayer();
             Point point = new Point(x * envelope.length().ticks(), y * envelope.width().ticks(), z * layerStep);
             Point position = new Point(point.x() + clearanceTicks, point.y() + clearanceTicks,
                     point.z() + clearanceTicks);

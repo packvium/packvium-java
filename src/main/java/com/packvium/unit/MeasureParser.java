@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 
 /** Reads a request measure -- an integer, a string with an optional unit, or {value, unit}. */
 final class MeasureParser {
+    private static final String OUT_OF_RANGE = "Scaled unit value exceeds integer range";
     private final Pattern withUnit;
     private final ToLongFunction<String> multiplier;
     private final String quantity;
@@ -62,7 +63,29 @@ final class MeasureParser {
 
     long scaled(String value, String unit, Rounding rounding) {
         long unitMultiplier = multiplier.applyAsLong(unit);
-        return signed(RationalParser.parse(value), unitMultiplier, rounding);
+        try {
+            return signed(RationalParser.parse(value), unitMultiplier, rounding);
+        } catch (IllegalArgumentException error) {
+            if (!OUT_OF_RANGE.equals(error.getMessage())) {
+                throw error;
+            }
+            return exactly(value, unitMultiplier, rounding);
+        }
+    }
+
+    /**
+     * A written amount the 64-bit path overflowed on, read over unbounded integers: refused for its
+     * sign first, then answered whenever its tick count fits a {@code long}.
+     */
+    private long exactly(String value, long unitMultiplier, Rounding rounding) {
+        RationalParser.ExactTicks ticks = RationalParser.exactScaled(value, unitMultiplier, rounding);
+        if (ticks.negative()) {
+            throw new ObjectRefusal("negative_measure", quantity + " cannot be negative");
+        }
+        if (ticks.magnitude().bitLength() >= Long.SIZE) {
+            throw new IllegalArgumentException(OUT_OF_RANGE);
+        }
+        return ticks.magnitude().longValue();
     }
 
     /**
@@ -94,7 +117,7 @@ final class MeasureParser {
             if (big.signum() < 0) {
                 throw new ObjectRefusal("negative_measure", quantity + " cannot be negative");
             }
-            throw new IllegalArgumentException("Scaled unit value exceeds integer range");
+            throw new IllegalArgumentException(OUT_OF_RANGE);
         }
         if (isFloat(value)) {
             // A fraction in binary floating point is not the decimal the caller wrote; an integral

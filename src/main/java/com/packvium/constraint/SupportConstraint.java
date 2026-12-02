@@ -3,8 +3,10 @@ package com.packvium.constraint;
 import com.packvium.constraint.internal.DirectSupportView;
 import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
+import com.packvium.domain.Dimensions;
 import com.packvium.domain.ItemInstance;
 import com.packvium.support.Formats;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Optional;
 
@@ -68,11 +70,14 @@ public final class SupportConstraint implements PlacementConstraint {
         if (required <= 0) {
             return ConstraintResult.allow();
         }
-        long area = support.supportingArea();
-        long baseArea = context.envelopeDimensions().baseAreaTicks();
-        if (area < requiredArea(baseArea, scaled(required))) {
+        Dimensions envelope = context.envelopeDimensions();
+        boolean narrow = support.wideSupportingArea() == null && envelope.baseAreaFitsLong();
+        boolean insufficient = narrow
+                ? support.supportingArea() < requiredArea(envelope.baseAreaTicks(), scaled(required))
+                : support.exactSupportingArea().compareTo(requiredArea(envelope.baseArea(), scaled(required))) < 0;
+        if (insufficient) {
             return ConstraintResult.reject("insufficient_support",
-                    area + "/" + baseArea + " < " + Formats.fixed6(required));
+                    areas(support, envelope) + " < " + Formats.fixed6(required));
         }
         // Area alone is not stability: a candidate can clear the ratio while
         // overhanging its own centre of gravity, which the ratio check above cannot see.
@@ -81,9 +86,14 @@ public final class SupportConstraint implements PlacementConstraint {
         List<Point2D> hull = SupportPolygon.convexHull(SupportPolygon.contactHullPoints(box, supporters));
         if (!SupportPolygon.pointInHull(SupportPolygon.doubledCentroid(box), hull)) {
             return ConstraintResult.reject("centre_of_gravity_unsupported",
-                    area + "/" + baseArea + " met but centroid outside the " + hull.size() + "-point support hull");
+                    areas(support, envelope) + " met but centroid outside the " + hull.size() + "-point support hull");
         }
         return ConstraintResult.allow();
+    }
+
+    /** {@code supporting/base}, the two exact areas a refusal names. */
+    private static String areas(DirectSupportView support, Dimensions envelope) {
+        return support.exactSupportingArea() + "/" + envelope.baseArea();
     }
 
     /**
@@ -116,6 +126,11 @@ public final class SupportConstraint implements PlacementConstraint {
 
     public static long scaled(double ratio) {
         return (long) (ratio * SCALE + 0.5);
+    }
+
+    /** Exact floor(baseArea * scaled / SCALE) for a base area past a long. */
+    public static BigInteger requiredArea(BigInteger baseArea, long scaled) {
+        return baseArea.multiply(BigInteger.valueOf(scaled)).divide(BigInteger.valueOf(SCALE));
     }
 
     /** Exact floor(baseArea * scaled / SCALE) without an overflowing product. */

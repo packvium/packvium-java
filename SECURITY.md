@@ -31,9 +31,11 @@ The realistic risks are therefore about untrusted **input**:
   container inventory, and run the call where you can bound memory. The deadline is honoured
   by the search, and under an effort budget it stays the request's fuse, but a single enormous
   request can still allocate a lot before the first check.
-- **Integer magnitude.** Dimensions and weights become exact 64-bit integer ticks (16 000 per
-  millimetre). A value too large for 64 bits is refused rather than allowed to overflow, but
-  large values within range still cost time and memory. Validate dimensions against a sane
+- **Integer magnitude.** Dimensions and weights become exact integer ticks (16 000 per
+  millimetre). A length past 2^53 - 1 ticks, a box past 10^30 cubic ticks, a weight past
+  2^63 - 1 ticks and a request whose total weight passes 2^63 - 1 are refused at their JSON
+  Pointer rather than allowed to overflow; areas and volumes past 64 bits are computed exactly.
+  Large values within range still cost time and memory, so validate dimensions against a sane
   maximum before passing them in.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an
   exception rather than producing a wrong packing. Do not suppress those exceptions.

@@ -2,9 +2,11 @@ package com.packvium.constraint;
 
 import com.packvium.constraint.internal.LoadAnalysis;
 import com.packvium.constraint.internal.LoadSupportGraph;
+import com.packvium.domain.Dimensions;
 import com.packvium.domain.Item;
 import com.packvium.domain.Placement;
 import com.packvium.unit.Length;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -33,9 +35,17 @@ public final class LoadCalculator {
                     placement.instance().id(),
                     item.nestingHeight().isPresent() ? Optional.of(item.id()) : Optional.empty(),
                     item.nestingHeight().map(Length::ticks), item.compressionRatioPpm(),
-                    item.maxCompressionPressureKpa()));
+                    item.maxCompressionPressureKpa(), ownFootprint(item, placement.dimensions())));
         }
         return units;
+    }
+
+    /**
+     * A compressible item's own footprint, which a load presses on, or empty for any other item:
+     * only the crush check reads it. O(1).
+     */
+    public static Optional<BigInteger> ownFootprint(Item item, Dimensions dimensions) {
+        return item.maxCompressionPressureKpa().isPresent() ? Optional.of(dimensions.baseArea()) : Optional.empty();
     }
 
     public static List<LoadUnit> units(List<Placement> placements, LoadUnit extra) {

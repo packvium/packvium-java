@@ -19,7 +19,15 @@ import java.util.Optional;
 public final class MeasureReading {
     /** The two quantities a request measures. */
     public enum Kind {
-        LENGTH, WEIGHT;
+        LENGTH(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)),
+        WEIGHT(BigInteger.valueOf(Long.MAX_VALUE));
+
+        /** The admission ceiling in ticks: a length every engine holds exactly, a weight a signed long. */
+        private final BigInteger ceiling;
+
+        Kind(BigInteger ceiling) {
+            this.ceiling = ceiling;
+        }
 
         Object parse(Object value, String unit) {
             return this == LENGTH ? Length.parse(value, unit) : Weight.parse(value, unit);
@@ -34,10 +42,15 @@ public final class MeasureReading {
         }
     }
 
-    /** What reading a value as a measure gives. */
+    /**
+     * What reading a value as a measure gives. {@code TOO_LARGE} is a measure the reference reads
+     * whose tick count is past a {@code long}, and so past either ceiling.
+     */
     public enum Verdict {
-        READABLE, NEGATIVE, UNREADABLE
+        READABLE, NEGATIVE, UNREADABLE, TOO_LARGE
     }
+
+    private static final String OUT_OF_RANGE = "exceeds integer range";
 
     private MeasureReading() {
     }
@@ -51,9 +64,31 @@ public final class MeasureReading {
             kind.parse(normalised.get(), unit);
         } catch (IllegalArgumentException | ArithmeticException error) {
             String message = error.getMessage();
+            // The parser reads every amount whose ticks fit a long exactly, so an overflow is a
+            // tick count past both ceilings.
+            if (message != null && message.contains(OUT_OF_RANGE)) {
+                return Verdict.TOO_LARGE;
+            }
             return message != null && message.contains("cannot be negative") ? Verdict.NEGATIVE : Verdict.UNREADABLE;
         }
         return Verdict.READABLE;
+    }
+
+    /**
+     * A JSON number past 2^53 - 1: a whole number to the caller, however the reader stored it,
+     * and past the ceiling in ticks in every unit a bare number can carry.
+     */
+    public static boolean isWholeBeyondExact(Object value) {
+        if (!(value instanceof Long || value instanceof BigInteger || value instanceof BigDecimal)) {
+            return false;
+        }
+        BigInteger whole = JsonValue.wholeNumber(value);
+        return whole != null && whole.abs().compareTo(Kind.LENGTH.ceiling) > 0;
+    }
+
+    /** The admission ceiling of {@code kind}, in ticks. */
+    public static BigInteger ceiling(Kind kind) {
+        return kind.ceiling;
     }
 
     /**

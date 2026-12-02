@@ -126,11 +126,19 @@ public final class SolverOrchestrator {
         Map<String, Start> completed = new HashMap<>();
         List<StartRecord> records = new ArrayList<>();
         starts.forEach(start -> records.add(new StartRecord(start.id(), false, false, false, false, false)));
+        long[] weights = sliceWeights(starts);
+        long weightLeft = 0;
+        for (long weight : weights) {
+            weightLeft += weight;
+        }
         for (int position = 0; position < starts.size(); position++) {
             if (deadline.expired()) {
                 break;
             }
             Start start = starts.get(position);
+            long weight = weights[position];
+            long shareTotal = weightLeft;
+            weightLeft -= weight;
             if (isStaged(start)) {
                 Optional<Start> staged = staged(start, results, completed, config);
                 if (staged.isEmpty()) {
@@ -139,7 +147,7 @@ public final class SolverOrchestrator {
                 start = staged.get();
             }
             SearchStats stats = new SearchStats();
-            Deadline slice = startBudget(deadline, effortBudget, stats, starts.size() - position);
+            Deadline slice = startBudget(deadline, effortBudget, stats, shareTotal, weight);
             PackingConfig startConfig = startConfig(start.orderName(), config);
             ContainerPlanner.Outcome outcome = acrossContainers(start.solver(), start.order(), containers, startConfig,
                     stats, slice, preloaded);
@@ -212,8 +220,25 @@ public final class SolverOrchestrator {
      * quietly, making a budgeted answer depend on the machine's speed.
      */
     private static Deadline startBudget(Deadline deadline, Optional<EffortBudget> effortBudget, SearchStats stats,
-            long startsLeft) {
-        return effortBudget.isEmpty() ? deadline.slice(startsLeft) : deadline.withEffort(effortBudget.get(), stats);
+            long weightLeft, long weight) {
+        return effortBudget.isEmpty() ? deadline.share(weight, weightLeft) : deadline.withEffort(effortBudget.get(), stats);
+    }
+
+    /**
+     * Each start's weight in the time slicing. The late-type neighbourhoods are greedy re-runs of
+     * one order, so together they weigh one start: with T of them, each weighs 1 and every other
+     * start T. Without neighbourhoods every start weighs 1, the even share it always had.
+     * Otherwise twenty item types would halve every other start's time, the first start's lattice
+     * included. O(s).
+     */
+    static long[] sliceWeights(List<Start> starts) {
+        long neighbourhoods = starts.stream().filter(start -> start.orderName().startsWith(NEIGHBORHOOD)).count();
+        long[] weights = new long[starts.size()];
+        for (int position = 0; position < weights.length; position++) {
+            weights[position] = neighbourhoods == 0 || starts.get(position).orderName().startsWith(NEIGHBORHOOD)
+                    ? 1 : neighbourhoods;
+        }
+        return weights;
     }
 
     private static List<UnpackedItem> relabelEffort(List<UnpackedItem> unpacked) {

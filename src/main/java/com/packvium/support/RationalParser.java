@@ -1,6 +1,7 @@
 package com.packvium.support;
 
 import com.packvium.unit.Rounding;
+import java.math.BigInteger;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,7 +23,7 @@ public final class RationalParser {
      * part, so {@code -0 1/2} is minus one half rather than plus one half.
      */
     public static Rational parse(String value) {
-        String text = Text.trim(value.replace(' ', ' '));
+        String text = normalised(value);
         boolean negative = text.startsWith("-");
         Matcher mixed = MIXED.matcher(text);
         if (mixed.matches()) {
@@ -40,6 +41,83 @@ public final class RationalParser {
             throw new ObjectRefusal("wrong_type", "invalid decimal or fraction: " + text);
         }
         return decimal(negative, decimal.group(2), decimal.group(3));
+    }
+
+    /**
+     * The ticks of a written amount whose digits or product pass a {@code long}, exactly:
+     * {@link #parse} and {@link #scaled}'s grammar and rounding over unbounded integers, so a vast
+     * fraction that names a small tick count reads as the reference reads it. Called only once the
+     * 64-bit path has overflowed, so an ordinary measure never allocates. O(digits^2).
+     */
+    public static ExactTicks exactScaled(String value, long multiplier, Rounding rounding) {
+        String text = normalised(value);
+        boolean negative = text.startsWith("-");
+        BigInteger numerator;
+        BigInteger denominator;
+        Matcher mixed = MIXED.matcher(text);
+        Matcher simple = SIMPLE.matcher(text);
+        Matcher decimal = DECIMAL.matcher(text);
+        if (mixed.matches()) {
+            denominator = exactDenominator(mixed.group(3));
+            numerator = new BigInteger(mixed.group(1)).abs().multiply(denominator).add(new BigInteger(mixed.group(2)));
+        } else if (simple.matches()) {
+            denominator = exactDenominator(simple.group(2));
+            numerator = new BigInteger(simple.group(1)).abs();
+        } else if (decimal.matches()) {
+            String fraction = decimal.group(3) == null ? "" : decimal.group(3);
+            if (fraction.length() > MAX_FRACTIONAL_DIGITS) {
+                throw new ObjectRefusal("wrong_type", "decimal has more fractional digits than a tick can distinguish");
+            }
+            denominator = BigInteger.TEN.pow(fraction.length());
+            numerator = new BigInteger(decimal.group(2) + fraction);
+        } else {
+            throw new ObjectRefusal("wrong_type", "invalid decimal or fraction: " + text);
+        }
+        BigInteger magnitude = exactRound(numerator.multiply(BigInteger.valueOf(Math.abs(multiplier))), denominator,
+                negative ? flipped(rounding) : rounding);
+        return new ExactTicks(negative && numerator.signum() != 0, magnitude);
+    }
+
+    /**
+     * An exactly scaled amount: whether it was written below zero, which {@code -0} is not, and
+     * its tick count's magnitude.
+     */
+    public record ExactTicks(boolean negative, BigInteger magnitude) {
+    }
+
+    private static String normalised(String value) {
+        return Text.trim(value.replace(' ', ' '));
+    }
+
+    private static BigInteger exactDenominator(String text) {
+        BigInteger denominator = new BigInteger(text);
+        if (denominator.signum() <= 0) {
+            throw new IllegalArgumentException("Fraction denominator must be positive");
+        }
+        return denominator;
+    }
+
+    /** Floor and ceiling swap when a magnitude is rounded for a negative value. */
+    private static Rounding flipped(Rounding rounding) {
+        return switch (rounding) {
+            case FLOOR -> Rounding.CEIL;
+            case CEIL -> Rounding.FLOOR;
+            case NEAREST -> Rounding.NEAREST;
+        };
+    }
+
+    /** A non-negative quotient rounded as {@link #round} rounds it, ties to even. */
+    private static BigInteger exactRound(BigInteger numerator, BigInteger denominator, Rounding rounding) {
+        BigInteger[] division = numerator.divideAndRemainder(denominator);
+        BigInteger quotient = division[0];
+        if (division[1].signum() == 0 || rounding == Rounding.FLOOR) {
+            return quotient;
+        }
+        if (rounding == Rounding.CEIL) {
+            return quotient.add(BigInteger.ONE);
+        }
+        int half = division[1].shiftLeft(1).compareTo(denominator);
+        return half > 0 || (half == 0 && quotient.testBit(0)) ? quotient.add(BigInteger.ONE) : quotient;
     }
 
     public static Rational parse(long value) {

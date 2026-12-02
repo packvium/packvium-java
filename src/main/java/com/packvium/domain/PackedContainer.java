@@ -1,5 +1,6 @@
 package com.packvium.domain;
 
+import com.packvium.support.ExactInteger;
 import com.packvium.unit.Weight;
 import java.math.BigInteger;
 import java.util.List;
@@ -57,12 +58,13 @@ public record PackedContainer(
         return latticeSummary.map(LatticeSummary::usedVolume).orElseGet(() -> Nesting.usedVolume(placements));
     }
 
-    /** Both terms are rounded to doubles first, in the order every Packvium engine uses. */
+    /**
+     * The used share of the inner volume, the double nearest the exact quotient as the reference
+     * divides two integers: two doubles divided would round three times, and a volume in cubic
+     * ticks passes 2^53 at a few centimetres.
+     */
     public double utilization() {
-        Dimensions inner = container.innerDimensions();
-        double volumeScore = (double) inner.length().ticks() * (double) inner.width().ticks()
-                * (double) inner.height().ticks();
-        return usedVolume().doubleValue() / volumeScore;
+        return ExactInteger.quotient(usedVolume(), container.innerDimensions().volume());
     }
 
     public long maxZTicks() {

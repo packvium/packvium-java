@@ -103,6 +103,9 @@ public final class Api {
         Shape.keys(request, "request", List.of("catalog_id", "resolved_at"), List.of("version", "as_of"));
         String catalogId = Shape.text(request.get("catalog_id"), "request.catalog_id");
         long resolvedAt = Shape.integer(request.get("resolved_at"), "request.resolved_at");
+        if (resolvedAt < 0) {
+            throw Shape.fail("request.resolved_at", "cannot be negative");
+        }
         Optional<Long> version = optionalInteger(request, "version");
         Optional<Long> asOf = optionalInteger(request, "as_of");
         if (version.isPresent() && asOf.isPresent()) {

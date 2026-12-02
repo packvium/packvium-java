@@ -83,6 +83,13 @@ class ApiTest {
     }
 
     @Test
+    void refusesANegativeResolutionTime() {
+        CommerceInputException error = assertThrows(CommerceInputException.class,
+                () -> Commerce.catalogVersionInfo(json("{}"), json("{\"catalog_id\":\"c\",\"resolved_at\":-1}")));
+        assertEquals("request.resolved_at: cannot be negative", error.getMessage());
+    }
+
+    @Test
     void encodesAnEmptyObjectAsPhpDoes() {
         assertEquals("{\"a\":[],\"b\":[1]}", Commerce.canonicalJson(Map.of("b", List.of(1L), "a", Map.of())));
     }

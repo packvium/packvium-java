@@ -77,7 +77,7 @@ public final class Document {
             Shape.keys(fields, path, List.of("carrier_id", "service_id", "versions"));
             String carrierId = Shape.text(fields.get("carrier_id"), path + ".carrier_id");
             String serviceId = Shape.text(fields.get("service_id"), path + ".service_id");
-            if (!seen.add(carrierId + "\0" + serviceId)) {
+            if (!seen.add(CarrierRegistry.historyKey(carrierId, serviceId))) {
                 throw Shape.fail(path, "duplicate tariff history for " + carrierId + "/" + serviceId);
             }
             publishTariffVersions(registry, carrierId, serviceId, fields.get("versions"), path);

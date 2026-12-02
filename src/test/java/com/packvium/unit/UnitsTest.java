@@ -49,6 +49,19 @@ class UnitsTest {
     }
 
     @Test
+    void readsDigitsPastALongExactlyWhenTheTicksFit() {
+        assertEquals(19_753L, Length.parse("123456789012345678901234567890/100000000000000000000000000000", "mm")
+                .ticks());
+        assertEquals(16_000L, Length.parse("100000000000000000000/100000000000000000000 mm", "m").ticks());
+        ObjectRefusal negative = assertThrows(ObjectRefusal.class,
+                () -> Length.parse("-1/100000000000000000000", "mm"));
+        assertEquals("negative_measure", negative.reason());
+        IllegalArgumentException vast = assertThrows(IllegalArgumentException.class,
+                () -> Length.parse("100000000000000000000/3", "mm"));
+        assertEquals("Scaled unit value exceeds integer range", vast.getMessage());
+    }
+
+    @Test
     void takesTheSignFromTheWrittenText() {
         assertThrows(IllegalArgumentException.class, () -> Length.parse("-0 1/2", "mm"));
     }

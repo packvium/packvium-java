@@ -15,6 +15,6 @@ public final class SupportCalculator {
         }
         AxisAlignedBox box = new AxisAlignedBox(candidate.point(), candidate.envelopeDimensions());
         var support = LoadSupportGraph.candidateView(state.placements, item, box);
-        return (double) support.supportingArea() / (double) candidate.envelopeDimensions().baseAreaTicks();
+        return support.ratio(candidate.envelopeDimensions());
     }
 }

@@ -33,7 +33,8 @@ public final class TopLoadConstraint implements PlacementConstraint {
         LoadUnit unit = new LoadUnit(candidate, context.item().weight().ticks(), item.maxTopLoad().map(Weight::ticks),
                 item.maxStackedItems(), context.item().id(),
                 item.nestingHeight().isPresent() ? Optional.of(item.id()) : Optional.empty(),
-                item.nestingHeight().map(Length::ticks), item.compressionRatioPpm(), item.maxCompressionPressureKpa());
+                item.nestingHeight().map(Length::ticks), item.compressionRatioPpm(), item.maxCompressionPressureKpa(),
+                LoadCalculator.ownFootprint(item, context.dimensions()));
         PlacedSupportBase.Extended extended = support.withCandidate(context.placements(), unit);
         List<LoadUnit> units = extended.units();
         LoadSupportGraph graph = extended.graph();
