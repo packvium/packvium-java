@@ -100,7 +100,7 @@ class ObjectiveBoundsTest {
     @Test
     void anObjectiveWithoutABoundStatesNone() {
         assertTrue(ObjectiveBounds.forRequest(new PackingRequest(List.of(CUBES), List.of(SMALL)).instances(),
-                List.of(SMALL), "maximum_value").isEmpty());
+                List.of(SMALL), "shipping_cost").isEmpty());
     }
 
     @Test
@@ -115,7 +115,7 @@ class ObjectiveBoundsTest {
     /** Eight cubes fill the box exactly: the score attains the bound, the one route to optimal. */
     @Test
     void aResultThatAttainsItsBoundIsOptimal() {
-        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(eightCubes("default")));
+        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(eightCubes("\"objective\": \"default\"")));
         assertEquals("optimal", result.get("status"));
         Map<?, ?> optimality = (Map<?, ?>) result.get("optimality");
         assertEquals("proven_optimal", optimality.get("code"));
@@ -123,21 +123,31 @@ class ObjectiveBoundsTest {
         assertEquals(false, optimality.containsKey("gap_key"));
     }
 
+    /** {@code maximum_value} states its own key's bound: nothing is left behind, so none is forgone. */
+    @Test
+    void anObjectiveWithItsOwnKeyIsProvenOptimal() {
+        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(
+                eightCubes("\"objective\": \"maximum_value\"")));
+        assertEquals("optimal", result.get("status"));
+        assertEquals(result.get("score"), ((Map<?, ?>) result.get("optimality")).get("lower_bound"));
+    }
+
     @Test
     void anObjectiveTheBoundDoesNotCoverIsAnsweredWithoutOne() {
-        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(eightCubes("maximum_value")));
+        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(
+                eightCubes("\"objective\": \"shipping_cost\", \"dimensional_weight_divisor\": 5000")));
         assertEquals("feasible", result.get("status"));
         assertEquals(Map.of("code", "not_proven"), result.get("optimality"));
     }
 
-    private static String eightCubes(String objective) {
+    private static String eightCubes(String configuration) {
         return """
-                {"configuration": {"objective": "%s"},
+                {"configuration": {%s},
                  "items": [{"id": "cube", "quantity": 8, "value": 1,
                             "dimensions": {"length": "50", "width": "50", "height": "50"}}],
                  "containers": [{"id": "box",
                                  "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
-                """.formatted(objective);
+                """.formatted(configuration);
     }
 
     @Test
@@ -219,13 +229,50 @@ class ObjectiveBoundsTest {
         assertTrue(checked > 0);
     }
 
+    /**
+     * Every covered objective's vector the tag records per case and edge, null where a ceiling
+     * withholds it. Runs when {@code PACKVIUM_TAG_ROOT} names a checkout at v1.10.0 or later.
+     */
+    @Test
+    void matchesTheSharedObjectiveVectors() throws IOException {
+        String root = System.getenv("PACKVIUM_TAG_ROOT");
+        assumeTrue(root != null, "PACKVIUM_TAG_ROOT not set");
+        Path bounds = Path.of(root, "conformance", "scene", "objective-bounds.json");
+        assumeTrue(Files.exists(bounds), "no objective-bounds data at the tag");
+        Map<?, ?> document = (Map<?, ?>) JsonReader.parse(Files.readString(bounds, StandardCharsets.UTF_8));
+        List<Object> scenarios = new ArrayList<>((List<?>) document.get("cases"));
+        scenarios.addAll((List<?>) document.get("edges"));
+        int checked = 0;
+        for (Object raw : scenarios) {
+            Map<?, ?> scenario = (Map<?, ?>) raw;
+            if (!(scenario.get("objectives") instanceof Map<?, ?> objectives)) {
+                continue;
+            }
+            String name = String.valueOf(scenario.containsKey("name") ? scenario.get("name") : scenario.get("fixture"));
+            for (Map.Entry<?, ?> entry : objectives.entrySet()) {
+                String objective = (String) entry.getKey();
+                if (entry.getValue() == null) {
+                    assertThrows(BoundOverflowException.class, () -> ObjectiveBounds.objectiveVector(
+                            instances(scenario), containers(scenario), objective), name + " " + objective);
+                } else {
+                    long[] expected = ((List<?>) entry.getValue()).stream().mapToLong(value -> (Long) value).toArray();
+                    assertArrayEquals(expected, ObjectiveBounds.objectiveVector(instances(scenario),
+                            containers(scenario), objective), name + " " + objective);
+                }
+                checked++;
+            }
+        }
+        assumeTrue(checked > 0, "no per-objective vectors before v1.10.0");
+    }
+
     /** A scene entry's instances; a fixed one is an instance like any other. */
     private static List<NormalisedInstance> instances(Map<?, ?> scenario) {
         List<NormalisedInstance> instances = new ArrayList<>();
         for (Object entry : (List<?>) scenario.get("instances")) {
             Map<?, ?> instance = (Map<?, ?>) entry;
             instances.add(new NormalisedInstance(new BigInteger((String) instance.get("volume")),
-                    (Long) instance.get("weight"), (Boolean) instance.get("shrinks")));
+                    (Long) instance.get("weight"), (Boolean) instance.get("shrinks"),
+                    instance.get("value") instanceof Long value ? value : 0L));
         }
         return instances;
     }
@@ -252,7 +299,7 @@ class ObjectiveBoundsTest {
     }
 
     private static NormalisedInstance instance(String volume) {
-        return new NormalisedInstance(new BigInteger(volume), 1, false);
+        return new NormalisedInstance(new BigInteger(volume), 1, false, 0);
     }
 
     private static NormalisedContainer container(String volume, Optional<Long> quantity, long cost) {

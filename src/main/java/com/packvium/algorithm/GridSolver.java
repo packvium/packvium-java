@@ -66,7 +66,11 @@ public final class GridSolver implements SingleContainerSolver {
                 item.maxStackedItems().orElse(null), item.stopIndex().orElse(null),
                 // A lattice joins same-type items only, so two types may share one exactly when
                 // they share the stacking rule as well.
-                item.stackingGroup().orElse(null), sorted(item.acceptsStackingGroups()));
+                item.stackingGroup().orElse(null), sorted(item.acceptsStackingGroups()),
+                // The lattice refuses a prototype that is not a rigid box, so the shape is in the
+                // key too: otherwise a compressible type of the same size and weight would join a
+                // rigid prototype's lattice and be stacked with no crush check at all.
+                item.shapeType());
     }
 
     private static List<String> sorted(List<String> values) {
@@ -155,7 +159,10 @@ public final class GridSolver implements SingleContainerSolver {
         // Stack density needs the cumulative column load, axles the changing moment, and a hull
         // or a compressible item per-candidate geometry: the closed form sees none of them.
         // A bag's girth rule couples the axes, which the per-candidate check applies exactly.
-        return container.voidFillReserveRatio() > 0 || container.isFlatBag() || container.maxStackDensity().isPresent()
+        // The lattice rests every floor cell on the whole floor; a pallet's frame bears weight only
+        // on its deck, which the per-candidate support check reads.
+        return container.voidFillReserveRatio() > 0 || container.isFlatBag() || container.deck().isPresent()
+                || container.maxStackDensity().isPresent()
                 || container.axles().isPresent() || prototype.shapeType() != ShapeType.RIGID_CUBOID;
     }
 
@@ -195,7 +202,7 @@ public final class GridSolver implements SingleContainerSolver {
             // Exact: tiny items in a vast container have more lattice slots than a long holds.
             BigInteger capacity = capacity(container, prototype,
                     BigInteger.valueOf(nx).multiply(BigInteger.valueOf(ny)).multiply(BigInteger.valueOf(nz)));
-            SortKey score = SortKey.of(capacity.negate(), envelope.volume(), oriented.rotation().name());
+            SortKey score = SortKey.of(capacity.negate(), envelope.volume(), oriented.rotation().code());
             if (bestScore == null || score.compareTo(bestScore) < 0) {
                 bestScore = score;
                 best = new Lattice(oriented.rotation(), physical, envelope, nx, ny, layerStep,

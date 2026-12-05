@@ -3,12 +3,14 @@ package com.packvium.algorithm;
 import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
 import com.packvium.domain.Container;
+import com.packvium.domain.Deck;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.Item;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.PackingRequest;
+import com.packvium.domain.PalletOverhang;
 import com.packvium.domain.Placement;
 import com.packvium.domain.Point;
 import com.packvium.support.CanonicalJson;
@@ -73,7 +75,7 @@ public final class FixedPlacementAdmission {
         List<PackedContainer> packed = new ArrayList<>();
         for (Group group : grouped) {
             packed.add(new PackedContainer(containers.get(group.containerId()), group.instance(),
-                    withSupportAndLoads(group.placements())));
+                    withSupportAndLoads(group.placements(), containers.get(group.containerId()).deck())));
         }
         requireValidAlone(request, packed, minimumSupportRatio, clearance);
         Set<String> taken = new HashSet<>();
@@ -93,7 +95,7 @@ public final class FixedPlacementAdmission {
         }
         if (!item.allowedRotations().contains(entry.rotation())) {
             throw new FixedPlacementException(entry.itemId() + " may not be placed in orientation "
-                    + entry.rotation().name());
+                    + entry.rotation().code());
         }
     }
 
@@ -190,7 +192,7 @@ public final class FixedPlacementAdmission {
      * <p>Support is measured against every other fixed item in the container, not only the ones
      * listed before it: the set is one arrangement, and listing order is not physics.
      */
-    private static List<Placement> withSupportAndLoads(List<Placement> placements) {
+    private static List<Placement> withSupportAndLoads(List<Placement> placements, Optional<Deck> deck) {
         List<Placement> supported = new ArrayList<>();
         for (int index = 0; index < placements.size(); index++) {
             Placement placement = placements.get(index);
@@ -198,16 +200,16 @@ public final class FixedPlacementAdmission {
             others.remove(index);
             supported.add(new Placement(placement.instance(), placement.position(), placement.rotation(),
                     placement.dimensions(), placement.envelopeOrigin(), placement.envelopeDimensions(),
-                    supportRatio(others, placement), Weight.ZERO, true));
+                    supportRatio(others, placement, deck), Weight.ZERO, true));
         }
         return TopLoadAssigner.assign(supported);
     }
 
-    private static double supportRatio(List<Placement> others, Placement placement) {
-        if (placement.envelopeOrigin().z() == 0) {
-            return 1.0;
-        }
+    private static double supportRatio(List<Placement> others, Placement placement, Optional<Deck> deck) {
         AxisAlignedBox box = new AxisAlignedBox(placement.envelopeOrigin(), placement.envelopeDimensions());
+        if (placement.envelopeOrigin().z() == 0) {
+            return PalletOverhang.floorSupportRatio(deck, box);
+        }
         return LoadSupportGraph.candidateView(others, placement.instance(), box).ratio(placement.envelopeDimensions());
     }
 

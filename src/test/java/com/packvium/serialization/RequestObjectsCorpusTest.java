@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +58,7 @@ class RequestObjectsCorpusTest {
             + "path asks for a string; an object holds the exact long, a valid weight";
     private static final String NOT_A_BOX = "an obstacle's origin, or its list of more boxes, that is not one has no "
             + "object form";
+    private static final String TEXT = "the object holds a String, which cannot hold a number or a list";
     private static final String GEOMETRY_FIRST = "the constructor measures the box against its container or its own "
             + "height before Packer.pack reads the ceiling";
 
@@ -67,7 +69,7 @@ class RequestObjectsCorpusTest {
     private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 121;
+    private static final int SKIPPED = 144;
 
     private static Map<String, String> differentOnPurpose() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -78,6 +80,8 @@ class RequestObjectsCorpusTest {
         cases.put("an-item-id-before-its-quantity", CONSTRUCTOR_FIRST);
         cases.put("item-ids-before-containers", CONSTRUCTOR_FIRST);
         cases.put("container-ids-before-fixed-placements", CONSTRUCTOR_FIRST);
+        cases.put("currency-before-configuration", CONSTRUCTOR_FIRST);
+        cases.put("container-gusseted-bag-side-gusset-depth-past-the-ceiling", GEOMETRY_FIRST);
         for (String field : List.of("container.made_to_measure.increment.height",
                 "container.made_to_measure.increment.length", "container.made_to_measure.minimum.height",
                 "container.made_to_measure.minimum.length", "container.made_to_measure.minimum.width",
@@ -111,7 +115,9 @@ class RequestObjectsCorpusTest {
         for (String name : List.of("configuration-key-unknown", "configuration-key-unknown-null",
                 "configuration-key-unknown-escaped", "configuration-keys-unknown-first-in-code-point-order",
                 "effort-key-unknown", "container-deformable-boundary-key-unknown",
-                "container-made-to-measure-key-unknown", "unknown-configuration-key-before-its-values")) {
+                "container-made-to-measure-key-unknown", "unknown-configuration-key-before-its-values",
+                "an-unknown-boundary-key-before-a-missing-gusset", "container-gusseted-bag-key-unknown",
+                "container-pallet-overhang-limit-key-unknown")) {
             cases.put(name, UNKNOWN_KEY);
         }
         cases.put("unsupported-before-units", "an unsupported field has no object form");
@@ -122,6 +128,13 @@ class RequestObjectsCorpusTest {
                 "item-accepts-stacking-groups-entry-number")) {
             cases.put(name, COERCED);
         }
+        cases.put("container-pallet-overhang-limit-not-object", "a limit that is not an object is not an OverhangLimit");
+        cases.put("container-pallet-overhang-limit-length-missing", "OverhangLimit requires a length");
+        cases.put("container-pallet-overhang-limit-width-missing", "OverhangLimit requires a width");
+        for (String name : List.of("currency-list", "currency-number", "rate-table-currency-number",
+                "fixed-placement-id-not-a-string")) {
+            cases.put(name, TEXT);
+        }
         cases.put("fixed-position-unparsable", "a Point holds integer ticks, not text");
         for (String axis : List.of("x", "y", "z")) {
             cases.put("fixed_placements.position." + axis + "=\"-1\"", NEGATIVE_POSITION);
@@ -129,16 +142,22 @@ class RequestObjectsCorpusTest {
         }
         for (String name : List.of("item-allowed-rotations-not-list", "item-allowed-rotation-unknown",
                 "item-allowed-rotation-lowercase", "item-shape-type-unknown", "fixed-orientation-unknown",
-                "configuration-solvers-not-list")) {
+                "configuration-solvers-not-list", "fixed-orientation-reflection-on-a-hull",
+                "item-allowed-rotation-legacy-spelled-signed-on-a-hull", "item-allowed-rotation-reflection-on-a-hull",
+                "item-allowed-rotation-signed-beside-an-unknown-shape")) {
             cases.put(name, ENUM);
         }
         for (String name : List.of("output-not-object", "output-length-unit-unknown", "output-weight-unit-unknown",
-                "output-before-configuration")) {
+                "output-before-configuration", "output-before-currency")) {
             cases.put(name, OUTPUT);
         }
         // The request's length unit is an argument of each measure, not an object of its own.
         cases.put("units-not-object", UNITS);
         cases.put("units-list", UNITS);
+        for (String name : List.of("units-weight", "units-unknown-key", "units-unknown-key-null",
+                "units-unknown-keys-first-in-code-point-order", "unknown-units-key-before-its-length")) {
+            cases.put(name, UNITS);
+        }
         for (String value : List.of("text", "text-true", "zero", "one", "list")) {
             for (String name : List.of("keep-upright", "stackable", "must-be-on-floor")) {
                 cases.put("item-" + name + "-" + value, BOOLEAN);
@@ -146,7 +165,8 @@ class RequestObjectsCorpusTest {
             cases.put("configuration-require-placement-coordinates-" + value, BOOLEAN);
         }
         for (String name : List.of("an-item-quantity-before-its-booleans", "item-booleans-in-schema-order",
-                "configuration-boolean-before-effort-budget", "configuration-boolean-before-items")) {
+                "configuration-boolean-before-effort-budget", "configuration-boolean-before-items",
+                "item-boolean-before-empty-rotations")) {
             cases.put(name, BOOLEAN);
         }
         for (String field : List.of("container.made_to_measure.tare_per_square_metre", "container.max_payload",
@@ -238,7 +258,7 @@ class RequestObjectsCorpusTest {
             return new Outcome(json, error, "constructor");
         }
         try {
-            new Packer(built.config()).pack(built.items(), built.containers(), built.fixed());
+            new Packer(built.config()).pack(built.items(), built.containers(), built.fixed(), built.currency());
         } catch (RuntimeException error) {
             return new Outcome(json, error, "pack");
         }
@@ -262,7 +282,8 @@ class RequestObjectsCorpusTest {
         for (Object entry : data.list("fixed_placements")) {
             fixed.add(fixedPlacement(new Fields(entry, "fixed_placement"), unit));
         }
-        return new Built(config, items, containers, fixed);
+        Object currency = data.raw("currency");
+        return new Built(config, items, containers, fixed, currency == null ? null : String.valueOf(currency));
     }
 
     /** The decoder's placement reader without the shape rules in front of it. */
@@ -271,9 +292,14 @@ class RequestObjectsCorpusTest {
         Point origin = new Point(coordinate(position, "x", unit), coordinate(position, "y", unit),
                 coordinate(position, "z", unit));
         Object instance = entry.raw("container_instance");
+        Rotation rotation = Rotation.fromCode(entry.raw("orientation"));
+        if (rotation == null) {
+            throw new IllegalArgumentException("no rotation is named " + entry.raw("orientation"));
+        }
+        Object placementId = entry.raw("placement_id");
         return new FixedPlacement((String) entry.raw("item_type"), (String) entry.raw("container_type"), origin,
-                Rotation.valueOf(String.valueOf(entry.raw("orientation"))),
-                instance == null ? 1 : ((Number) instance).longValue());
+                rotation, instance == null ? 1 : ((Number) instance).longValue(),
+                Optional.ofNullable(placementId == null ? null : String.valueOf(placementId)));
     }
 
     private static long coordinate(Fields position, String axis, String unit) {
@@ -296,7 +322,7 @@ class RequestObjectsCorpusTest {
     }
 
     private record Built(PackingConfig config, List<Item> items, List<Container> containers,
-            List<FixedPlacement> fixed) {
+            List<FixedPlacement> fixed, String currency) {
     }
 
     private record Outcome(RuntimeException json, RuntimeException objects, String stage) {

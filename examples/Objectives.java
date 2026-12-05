@@ -10,6 +10,7 @@ import com.packvium.result.PackingResult;
 import com.packvium.serialization.JsonWriter;
 import com.packvium.unit.Weight;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Objectives: six of the seven objectives (all but {@code maximum_volume}), and the loads where
@@ -18,7 +19,7 @@ import java.util.List;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Objectives.java
+ *     java -cp target/packvium-1.10.0.jar examples/Objectives.java
  * </pre>
  *
  * <p>Every solve returns the arrangement that scores best -- but "best" is a choice, and it is
@@ -132,6 +133,27 @@ public final class Objectives {
                 .sorted().toList();
         System.out.printf("%-18s packed=%s left behind=%s\n", "maximum_value",
                 JsonWriter.write(kept), JsonWriter.write(left));
+
+        // ---------------------------------------------------------------------------------
+        // Most objectives' results also say how far they can be from the best possible answer
+        // (`shipping_cost` and `lowest_landed_cost` do not yet): `optimality.lower_bound` is a
+        // score no packing that obeys the request can beat, computed from the request alone. A
+        // complete result that attains it reports `proven_optimal`; any other carries the gap,
+        // and one that leaves items behind says `best_found` even at a gap of 0.
+        // The bound is cheap and so it can be loose -- the shortest stack is bounded by the
+        // load's volume spread over the largest floor -- but no packing ever beats it.
+        // ---------------------------------------------------------------------------------
+        System.out.print("\n");
+        System.out.printf("%-18s %s\n", "open_dimension_height", bound(new Packer(
+                objective("open_dimension_height").build()).pack(WIDGETS, List.of(snug, roomy))));
+        System.out.printf("%-18s %s\n", "maximum_value", bound(result));
+    }
+
+    private static String bound(PackingResult result) {
+        Map<String, Object> optimality = result.optimality().attributes();
+        return String.format("%s score=%s bound=%s gap=%s", result.optimality().code(),
+                JsonWriter.write(result.score()), JsonWriter.write(optimality.get("lower_bound")),
+                JsonWriter.write(optimality.getOrDefault("absolute_gap", 0L)));
     }
 
     private static String solve(PackingConfig config, List<Container> containers) {

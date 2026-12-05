@@ -1,20 +1,26 @@
 import com.packvium.Packer;
 import com.packvium.config.PackingConfig;
+import com.packvium.config.SolverProfile;
 import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.Item;
+import com.packvium.domain.OverhangLimit;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.Placement;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.UnpackedItem;
 import com.packvium.explain.Explain;
 import com.packvium.result.PackingResult;
+import com.packvium.serialization.ResultEncoder;
 import com.packvium.unit.Length;
 import com.packvium.unit.Weight;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * Constraints: how to say "this may not go there" and get told why.
@@ -22,7 +28,7 @@ import java.util.List;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Constraints.java
+ *     java -cp target/packvium-1.10.0.jar examples/Constraints.java
  * </pre>
  *
  * <p>The solver's job is not only to fit boxes. Most real packing rules are refusals -- this
@@ -182,6 +188,51 @@ public final class Constraints {
 
         // Every reason code above is a fact about the request, not a solver failure -- which is
         // why `Explain.unpackedItem` can turn it into a sentence a customer is allowed to read.
+
+        overhang();
+    }
+
+    /**
+     * A pallet is not a box: goods may stand a little past its deck edge, and logistics practice
+     * allows a stated amount. `palletOverhangLimit` says how much -- `length` at each end and
+     * `width` at each side. The crate below is 50 mm longer and 50 mm wider than the euro pallet's
+     * deck, so without a limit it fits nowhere; with 50 mm allowed it overhangs 25 mm all round.
+     *
+     * <p>Only the deck bears weight, so the crate's `support_ratio` is the share of its base on the
+     * deck, and a `minimumSupportRatio` still applies to it. Coordinates are measured from the
+     * corner of the overhang zone, so the deck starts at (50, 50) here, and the packed pallet
+     * reports `achieved_dimensions` -- the deck grown by the overhang actually used -- beside its
+     * declared ones. A load the deck holds is never overhung.
+     */
+    private static void overhang() {
+        System.out.print("\npallet_overhang_limit\n");
+        List<Item> oversized = List.of(Item.builder("crate", Dimensions.mm("1250", "850", "400"))
+                .weight(Weight.parse("10 kg")).build());
+        Map<String, Optional<OverhangLimit>> limits = new LinkedHashMap<>();
+        limits.put("no limit", Optional.empty());
+        limits.put("50 mm each way", Optional.of(new OverhangLimit(Length.mm("50"), Length.mm("50"))));
+        PackingConfig config = PackingConfig.builder(SolverProfile.BALANCED).timeLimitMs(SAFETY_FUSE_MS)
+                .minimumSupportRatio(0.75).build();
+        limits.forEach((label, limit) -> {
+            Container pallet = Container.builder("euro", Dimensions.mm("1200", "800", "1000"))
+                    .maxPayload(Weight.parse("1000 kg")).palletOverhangLimit(limit.orElse(null)).build();
+            PackingResult outcome = new Packer(config).pack(oversized, List.of(pallet));
+            System.out.printf("  %-16s %d pallet(s), %d refused\n", label + ":", outcome.containers().size(),
+                    outcome.unpacked().size());
+            for (Object raw : (List<?>) new ResultEncoder("mm", "g").encode(outcome).get("containers")) {
+                Map<?, ?> packed = (Map<?, ?>) raw;
+                Map<?, ?> achieved = (Map<?, ?>) packed.get("achieved_dimensions");
+                Map<?, ?> placement = (Map<?, ?>) ((List<?>) packed.get("placements")).get(0);
+                Map<?, ?> position = (Map<?, ?>) placement.get("position");
+                System.out.printf("      achieved %s x %s mm, crate at (%s, %s), support_ratio %s\n",
+                        value(achieved, "length"), value(achieved, "width"), value(position, "x"),
+                        value(position, "y"), placement.get("support_ratio"));
+            }
+        });
+    }
+
+    private static Object value(Map<?, ?> measures, String key) {
+        return ((Map<?, ?>) measures.get(key)).get("value");
     }
 
     private static Item.Builder item(String id, Dimensions dimensions, String weight) {

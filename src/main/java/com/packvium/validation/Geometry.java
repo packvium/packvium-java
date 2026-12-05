@@ -12,22 +12,56 @@ import java.util.Set;
  * took the engine's shortcuts would stop being a second opinion.
  */
 final class Geometry {
-    /** Axis permutation each orientation code applies to (length, width, height), in the reference's order. */
-    static final Map<String, int[]> ROTATIONS = rotations();
-    static final List<String> ORIENTATIONS = List.of("LWH", "LHW", "WLH", "WHL", "HLW", "HWL");
+    /** One proper rotation: the declared side each container axis takes, and the sign it carries. */
+    private record Turn(String code, int[] axes, int[] signs) {
+    }
+
+    /**
+     * Each of the 24 proper rotations, in canonical table order. Written out rather than derived,
+     * so this table is a second statement of the contract and not a copy of an engine's. The
+     * legacy codes negate x exactly when their permutation is odd.
+     */
+    private static final List<Turn> ROTATION_TABLE = List.of(
+            turn("LWH", 0, 1, 2, 1, 1, 1), turn("LHW", 0, 2, 1, -1, 1, 1),
+            turn("WLH", 1, 0, 2, -1, 1, 1), turn("WHL", 1, 2, 0, 1, 1, 1),
+            turn("HLW", 2, 0, 1, 1, 1, 1), turn("HWL", 2, 1, 0, -1, 1, 1),
+            turn("+L-W-H", 0, 1, 2, 1, -1, -1), turn("-L+W-H", 0, 1, 2, -1, 1, -1),
+            turn("-L-W+H", 0, 1, 2, -1, -1, 1),
+            turn("+L-H+W", 0, 2, 1, 1, -1, 1), turn("+L+H-W", 0, 2, 1, 1, 1, -1),
+            turn("-L-H-W", 0, 2, 1, -1, -1, -1),
+            turn("+W-L+H", 1, 0, 2, 1, -1, 1), turn("+W+L-H", 1, 0, 2, 1, 1, -1),
+            turn("-W-L-H", 1, 0, 2, -1, -1, -1),
+            turn("+W-H-L", 1, 2, 0, 1, -1, -1), turn("-W+H-L", 1, 2, 0, -1, 1, -1),
+            turn("-W-H+L", 1, 2, 0, -1, -1, 1),
+            turn("+H-L-W", 2, 0, 1, 1, -1, -1), turn("-H+L-W", 2, 0, 1, -1, 1, -1),
+            turn("-H-L+W", 2, 0, 1, -1, -1, 1),
+            turn("+H-W+L", 2, 1, 0, 1, -1, 1), turn("+H+W-L", 2, 1, 0, 1, 1, -1),
+            turn("-H-W-L", 2, 1, 0, -1, -1, -1));
+
+    /** Axis permutation each orientation code applies to (length, width, height), in table order. */
+    static final Map<String, int[]> ROTATIONS = byCode(Turn::axes);
+
+    /** The sign each container axis carries under each code; a box ignores it, a hull does not. */
+    private static final Map<String, int[]> ROTATION_SIGNS = byCode(Turn::signs);
+
+    /** The six legacy codes: every box a cuboid can make, and an item's default list. */
+    static final List<String> BOX_ROTATIONS = List.of("LWH", "LHW", "WLH", "WHL", "HLW", "HWL");
+
+    /** Orientations that keep the item's own height vertical and pointing up: z takes {@code +H}. */
+    static final List<String> UPRIGHT_ROTATIONS = ROTATION_TABLE.stream()
+            .filter(turn -> turn.axes()[2] == 2 && turn.signs()[2] == 1).map(Turn::code).toList();
 
     private Geometry() {
     }
 
-    private static Map<String, int[]> rotations() {
-        Map<String, int[]> rotations = new java.util.LinkedHashMap<>();
-        rotations.put("LWH", new int[] {0, 1, 2});
-        rotations.put("LHW", new int[] {0, 2, 1});
-        rotations.put("WLH", new int[] {1, 0, 2});
-        rotations.put("WHL", new int[] {1, 2, 0});
-        rotations.put("HLW", new int[] {2, 0, 1});
-        rotations.put("HWL", new int[] {2, 1, 0});
-        return rotations;
+    private static Turn turn(String code, int axisX, int axisY, int axisZ, int signX, int signY, int signZ) {
+        return new Turn(code, new int[] {axisX, axisY, axisZ}, new int[] {signX, signY, signZ});
+    }
+
+    private static Map<String, int[]> byCode(java.util.function.Function<Turn, int[]> part) {
+        Map<String, int[]> table = new java.util.LinkedHashMap<>();
+        ROTATION_TABLE.forEach(turn -> table.put(turn.code(), part.apply(turn)));
+        return java.util.Collections.unmodifiableMap(table);
     }
 
     /** {@code ROTATIONS[orientation]}. */
@@ -43,6 +77,10 @@ final class Geometry {
     static boolean isRotation(Object orientation) {
         Json.hashKey(orientation);
         return orientation instanceof String code && ROTATIONS.containsKey(code);
+    }
+
+    private static BigInteger signed(int sign, BigInteger value) {
+        return sign < 0 ? value.negate() : value;
     }
 
     /** The axis reduced by its gcd and signed so its first non-zero component is positive. */
@@ -63,26 +101,20 @@ final class Geometry {
     }
 
     /**
-     * Reorient a hull the way {@link #ROTATIONS} reorients its box, flipping one axis on an odd
-     * permutation so it stays a proper rotation, then translated so its bounds start at the origin.
+     * Reorient a hull by one of the 24 proper rotations, without ever mirroring it:
+     * {@code v'[i] = s[i] * v[src[i]]}, every code of determinant +1, then translated so its bounds
+     * start at the origin, the frame a placement position is expressed in.
      */
-    static List<Vertex> rotateHull(List<Vertex> vertices, int[] axes) {
-        int inversions = 0;
-        for (int first = 0; first < 3; first++) {
-            for (int second = first + 1; second < 3; second++) {
-                if (axes[first] > axes[second]) {
-                    inversions++;
-                }
-            }
-        }
+    static List<Vertex> rotateHull(List<Vertex> vertices, String orientation) {
+        int[] axes = axes(orientation);
+        int[] signs = ROTATION_SIGNS.get(orientation);
         if (vertices.isEmpty()) {
             throw MalformedResult.shape("a hull without vertices");
         }
         List<Vertex> turned = new ArrayList<>(vertices.size());
         for (Vertex vertex : vertices) {
-            BigInteger x = vertex.component(axes[0]);
-            turned.add(new Vertex(inversions % 2 == 1 ? x.negate() : x, vertex.component(axes[1]),
-                    vertex.component(axes[2])));
+            turned.add(new Vertex(signed(signs[0], vertex.component(axes[0])),
+                    signed(signs[1], vertex.component(axes[1])), signed(signs[2], vertex.component(axes[2]))));
         }
         BigInteger[] low = new BigInteger[3];
         for (int axis = 0; axis < 3; axis++) {

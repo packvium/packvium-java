@@ -18,10 +18,11 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages.
+> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
-> can still change what an answer reports -- 1.9.0 refuses a side of zero ticks and a request
-> past the admission ceilings -- so read the [changelog](CHANGELOG.md) before you upgrade.
+> can still change what an answer reports -- 1.10.0 refuses every `units` key but `length`, and
+> its validator refuses a result without `placement_id` -- so read the [changelog](CHANGELOG.md)
+> before you upgrade.
 
 ## Contents
 
@@ -33,7 +34,9 @@ that package.
 - [The lower bound and the gap](#the-lower-bound-and-the-gap)
 - [Constraints and objectives](#constraints-and-objectives)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
+- [Pallets with an overhanging load](#pallets-with-an-overhanging-load)
 - [Nested packing](#nested-packing)
+- [Placement ids](#placement-ids)
 - [Weight rebalancing](#weight-rebalancing)
 - [Commerce: quotes, policy and catalogs](#commerce-quotes-policy-and-catalogs)
 - [Execution plans](#execution-plans)
@@ -57,20 +60,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.9.0</version>
+    <version>1.10.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.9.0")
+implementation("com.packvium:packvium:1.10.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.9.0'
+implementation 'com.packvium:packvium:1.10.0'
 ```
 
 The jar has no dependencies of its own.
@@ -227,8 +230,35 @@ send `"160.5"` as a string. A boolean field (`keep_upright`, `stackable`, `must_
 `configuration.require_placement_coordinates`) takes only `true`, `false` or `null`: `"no"`, `0`
 or `1` is `wrong_type` at its pointer, `must be a boolean`, never read as yes or no. A `null`
 `units.length`, `output.length_unit` or `output.weight_unit` means its default; `units` that is
-not an object is `wrong_type`, and a `units.length` outside the length units is `invalid_unit`. Without an `output` block the result is written in the request's
-own `units.length`, spelt as its output code, so `"Inches"` writes `in`.
+not an object is `wrong_type`, and a `units.length` outside the length units is `invalid_unit`.
+`units` takes no key but `length`: a bare weight is always grams, so `{"length": "cm", "weight":
+"kg"}` is refused at `/units/weight` with reason `not_allowed` rather than read as grams. Without
+an `output` block the result is written in the request's own `units.length`, spelt as its output
+code, so `"Inches"` writes `in`.
+
+`currency` is an optional ISO 4217 code, three capital letters, on the request and on each
+container's `rate_table`. It is echoed on the result and on every alternative and never scored;
+no engine converts between currencies. A rate table may only repeat the request's code: one that
+names another is `not_allowed`, and one that names a code when the request states none is
+`missing_field` at `/currency`.
+
+```java
+import com.packvium.serialization.InvalidRequestException;
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+
+try {
+    RequestPacker.pack(JsonReader.parse("""
+            {"units": {"length": "cm", "weight": "kg"},
+             "items": [{"id": "box", "weight": "2", "dimensions": {"length": "5", "width": "5", "height": "5"}}],
+             "containers": [{"id": "carton",
+                             "inner_dimensions": {"length": "10", "width": "10", "height": "10"}}]}
+            """));
+} catch (InvalidRequestException refused) {
+    System.out.println(refused.getMessage());      // invalid_request: /units/weight: is not a known field
+    System.out.println(refused.reason());          // not_allowed
+}
+```
 
 ```java
 import com.packvium.serialization.InvalidRequestException;
@@ -249,9 +279,10 @@ try {
 ```
 
 A value the rules do not name but the model cannot be built from arrives with reason
-`invalid_value` and field `""`. A field the engine reserves but does not implement yet, such as
-`container.pallet_overhang_limit`, is refused with `UnsupportedFeatureException`
-(`unsupported_feature`) rather than silently ignored. The typed API's own refusals are
+`invalid_value` and field `""`. A combination the engine does not implement, such as a
+`pallet_overhang_limit` beside axles or a made-to-measure container with obstacles, is refused
+with `UnsupportedFeatureException` (`unsupported_feature`) rather than silently ignored. The
+typed API's own refusals are
 `IllegalArgumentException`s with names to catch: `UnsupportedFeatureException`,
 `UnknownSolverException` (a `solvers` entry the engine does not have),
 `UnknownObjectiveException` (an objective it does not know, or one the request cannot price)
@@ -291,14 +322,20 @@ centroid inside the hull of its contact areas (`centre_of_gravity_unsupported`).
 item bears its load on its own footprint, not on the clearance around it, and two nested
 copies under a clearance overlap by the nesting height less twice the clearance.
 
+Every placement must carry its `placement_id`, which the validator recomputes
+(`placement_id_mismatch`, `duplicate_placement_id`), so a result an engine before 1.10 produced
+no longer validates: pack it again. A result whose `currency` is not the request's is
+`currency_mismatch`.
+
 It also takes the two documents as JSON text. A result that breaks the contract's shape is
 refused with `MalformedResult`: kind `CONTRACT` when the contract names the refusal (`result is
 missing 'score'`), `SHAPE` when the documents cannot be read the way the contract reads them.
 
 ## The lower bound and the gap
 
-Under the `default` and `lowest_cost` objectives every result, and each of its `alternatives`,
-says how far its `score` can be from the best the request admits. `optimality` carries:
+Under the `default`, `lowest_cost`, `maximum_value`, `open_dimension_height` and
+`maximum_volume` objectives every result, and each of its `alternatives`, says how far its
+`score` can be from the best the request admits. `optimality` carries:
 
 - `lower_bound`: a lower bound on `score`, in the result's own score order, through the first
   position the result misses -- all five positions when it misses none. Every packing the
@@ -317,9 +354,30 @@ rules this library models. Attainment is the only route to `optimal`; an exhaust
 search alone no longer claims it. Where the bound is missed, the gap is an upper limit on what a
 longer search could gain, not a promise that the gain exists.
 
+The last three objectives each rank by one key of their own -- the value left behind, the summed
+height reached, the share of requested volume left unpacked -- and its bound takes that key's
+place in the score order, conditional on the unplaced count like the other five.
+
+```java
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.Map;
+
+Map<String, Object> packed = RequestPacker.pack(JsonReader.parse("""
+        {"configuration": {"objective": "open_dimension_height", "time_limit_ms": 60000},
+         "items": [{"id": "cube", "quantity": 8, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+         "containers": [{"id": "carton",
+                         "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+        """));
+Map<?, ?> optimality = (Map<?, ?>) packed.get("optimality");
+System.out.println(packed.get("score"));              // [0, 1600000, 1, 0, 0] -- 100 mm reached
+System.out.println(optimality.get("lower_bound"));    // [0, 1600000, 1, 0, 0]
+System.out.println(optimality.get("code"));           // proven_optimal
+```
+
 The fields are withheld, and the pack is answered as before, for any other objective, a custom
 `SolutionScorer`, a request with a `made_to_measure` container, a request whose sums pass the
-declared ceiling (10^30), an `invalid_result`, and a gap past 2^53 - 1. A result without
+declared ceiling (10^30), a bound or a gap past 2^53 - 1, and an `invalid_result`. A result without
 `lower_bound` makes no statement either way. `ResultValidator` recomputes the bound with its own
 copy of the formulas and reports `optimality_bound_mismatch`, `optimality_gap_mismatch`,
 `score_below_bound` and `unproven_optimality_claim`.
@@ -375,7 +433,32 @@ Container crate = Container.builder("crate", Dimensions.mm("600", "500", "500"))
 Also available: allowed rotations, keep-upright, minimum support ratio, maximum stacked
 items, clearance, obstacles, tag limits, axle loads, delivery stops (`stopIndex`) with the
 doors a container is unloaded through (`accessDirections`), convex-hull shapes and
-compressible items. [`examples/Constraints.java`](examples/Constraints.java) and
+compressible items. A `convex_hull` item may list any of the 24 proper rotations of a cube in
+`allowedRotations`: the six legacy codes are the axis permutations, and a signed code such as
+`-L-W+H` turns the item half way round about its height. The default stays the six legacy
+codes, and a signed code on anything but a hull is refused.
+
+```java
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.List;
+import java.util.Map;
+
+Map<String, Object> result = RequestPacker.pack(JsonReader.parse("""
+        {"configuration": {"time_limit_ms": 60000},
+         "items": [{"id": "wedge", "shape_type": "convex_hull", "allowed_rotations": ["-L-W+H"],
+                    "dimensions": {"length": "100", "width": "100", "height": "100"},
+                    "hull_vertices": [{"x": "0", "y": "0", "z": "0"}, {"x": "100", "y": "0", "z": "0"},
+                                      {"x": "0", "y": "100", "z": "0"}, {"x": "0", "y": "0", "z": "100"}]}],
+         "containers": [{"id": "crate",
+                         "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+        """));
+Map<?, ?> crate = (Map<?, ?>) ((List<?>) result.get("containers")).get(0);
+Map<?, ?> placement = (Map<?, ?>) ((List<?>) crate.get("placements")).get(0);
+System.out.println(placement.get("orientation"));     // -L-W+H
+```
+
+[`examples/Constraints.java`](examples/Constraints.java) and
 [`examples/Shapes.java`](examples/Shapes.java) show them at work.
 
 The objective decides which of several valid packings wins. There are seven:
@@ -407,13 +490,17 @@ the cut step per axis, in ticks, and the board's price and weight per square met
 packed container is the box that ships: its `innerDimensions` and `outerDimensions` are the
 achieved extent rounded up onto the machine grid, and its `costMinor` and `tareWeight` are the
 box's own. The JSON result reports `achieved_dimensions` and
-`made_to_measure.{cost_minor, tare_weight}`. Axles, obstacles, a void-fill reserve and fixed
-placements in such a container are refused.
+`made_to_measure.{cost_minor, tare_weight}`. A void-fill reserve is kept: when the tight cut
+would leave less free volume than `voidFillReserveRatio` asks, the box is cut larger. Axles,
+obstacles and fixed placements in such a container are refused; a replan keeps a box an approved
+plan already cut as stock (see [plan revisions](#fixed-placements-and-plan-revisions)).
 
 A flat bag is a poly mailer: its inner dimensions are the flat length, flat width
 and largest filled thickness, and a packing is admitted only when length plus thickness and
 width plus thickness of the load fit the bag. Dimensional weight is billed on the load's
-`achieved_dimensions`. A stacking group says which classes of item may rest
+`achieved_dimensions`. A gusseted bag (`"gusseted_bag"`) is a flat bag with folded sides: its
+`sideGussetDepth` G widens the width rule to width plus thickness at most the flat width plus
+G, so the same pouch holds a thicker load. A stacking group says which classes of item may rest
 directly on another; an item with no group rests on no constrained item, and `stackable(false)`
 still wins.
 
@@ -439,6 +526,10 @@ Container carton = Container.builder("carton", Dimensions.mm("600", "400", "400"
 Container mailer = Container.builder("mailer", Dimensions.mm("400", "300", "60"))
         .deformableBoundary("flat_bag")
         .build();
+Container pouch = Container.builder("pouch", Dimensions.mm("300", "150", "100"))
+        .deformableBoundary("gusseted_bag")
+        .sideGussetDepth(Length.mm("25"))                     // holds 25 mm more thickness
+        .build();
 Item pallet = Item.builder("pallet", Dimensions.mm("1200", "800", "150"))
         .stackingGroup("pallet")
         .acceptsStackingGroups(List.of("pallet", "carton"))   // never drums
@@ -449,6 +540,45 @@ A result whose placements rest on nothing above the floor -- possible with the d
 `minimumSupportRatio` of 0 -- ends its `warnings`, and each alternative's, with
 `unsupported_placements: N placement(s) rest on nothing above the container floor; set
 configuration.minimum_support_ratio above 0 to require support`. No answer changes.
+
+## Pallets with an overhanging load
+
+A pallet's `inner_dimensions` are its deck. `palletOverhangLimit` lets a load pass the deck by
+at most the stated length at each end and width at each side. Only the deck bears weight: a box
+on the floor rests on its overlap with the deck, which `minimumSupportRatio` and the
+centre-of-gravity rule judge as they judge any support. A load the deck holds is never overhung,
+and one that needs the zone is seated with the least overhang. The packed pallet reports
+`achieved_dimensions`, the deck grown by the overhang actually used, and is billed and handed up
+to the next nested level at the larger of its declared footprint and that size. A limit beside
+access directions, axles, obstacles, a void-fill reserve, a made-to-measure cut, any
+`stopIndex` or a flat bag is refused.
+
+```java
+import com.packvium.Packer;
+import com.packvium.config.PackingConfig;
+import com.packvium.config.SolverProfile;
+import com.packvium.domain.Container;
+import com.packvium.domain.Dimensions;
+import com.packvium.domain.Item;
+import com.packvium.domain.OverhangLimit;
+import com.packvium.result.PackingResult;
+import com.packvium.serialization.ResultEncoder;
+import com.packvium.unit.Length;
+import com.packvium.unit.Weight;
+import java.util.List;
+import java.util.Map;
+
+Container euro = Container.builder("euro", Dimensions.mm("1200", "800", "1000"))
+        .maxPayload(Weight.parse("1000 kg"))
+        .palletOverhangLimit(new OverhangLimit(Length.mm("50"), Length.mm("50")))  // each end, each side
+        .build();
+Item crate = Item.builder("crate", Dimensions.mm("1250", "850", "400")).weight(Weight.parse("10 kg")).build();
+PackingConfig config = PackingConfig.builder(SolverProfile.BALANCED).timeLimitMs(60_000)
+        .minimumSupportRatio(0.75).build();
+PackingResult result = new Packer(config).pack(List.of(crate), List.of(euro));
+Map<?, ?> packed = (Map<?, ?>) ((List<?>) new ResultEncoder("mm", "g").encode(result).get("containers")).get(0);
+System.out.println(packed.get("achieved_dimensions"));   // 1250 x 850 x 400 mm -- 25 mm past each edge
+```
 
 ## Nested packing
 
@@ -478,6 +608,43 @@ List<PackingLevel> levels = List.of(
 NestedPackingResult result = new NestedPacker().pack(
         List.of(Item.builder("mug", Dimensions.mm("120", "120", "100")).quantity(24).build()), levels);
 // result.levels() holds one PackingResult per level, in the order given.
+NestedPackingResult wider = new NestedPacker(3).pack(
+        List.of(Item.builder("mug", Dimensions.mm("120", "120", "100")).quantity(24).build()), levels);
+// wider keeps the three best chains between levels, as described below.
+```
+
+`new NestedPacker(levelBeamWidth)` keeps the K best chains from one level to the next instead of
+only the best: each chain is extended by packing its handoff against the level's whole container
+list and, when K is above 1, against each container alone, and chains rank by their outermost
+level's score first, then each earlier level's outward in. Two chains that hand up the same
+containers keep only the better one. K = 1, the default, is the greedy chain answer for answer;
+a width below 1 is refused. At most L x K x (T + 1) level packs for L levels offering at most T
+containers each.
+
+## Placement ids
+
+Every placement carries a `placement_id`: the RFC 8785 canonical JSON of
+`[container id, x, y, z, item_type, orientation]`, the position in ticks. It is a pure function
+of the placement, so every engine derives it alike and every validator recomputes it. A fixed
+placement, a revision event and an operator lock may quote it; a quoted id must name the
+placement it sits beside. `PlacementId.of(containerId, placement)` derives it in the typed API.
+
+```java
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.List;
+import java.util.Map;
+
+Map<String, Object> result = RequestPacker.pack(JsonReader.parse("""
+        {"currency": "EUR",
+         "items": [{"id": "box", "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+         "containers": [{"id": "carton",
+                         "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+        """));
+Map<?, ?> carton = (Map<?, ?>) ((List<?>) result.get("containers")).get(0);
+Map<?, ?> placement = (Map<?, ?>) ((List<?>) carton.get("placements")).get(0);
+System.out.println(placement.get("placement_id"));   // ["carton#1",0,0,0,"box","LWH"]
+System.out.println(result.get("currency"));           // EUR
 ```
 
 ## Weight rebalancing
@@ -645,9 +812,41 @@ List<RevisionIssue> issues = PlanRevision.verifyChain(List.of(root, revision), A
 String digest = PlanRevision.digest(revision);                                  // sha256:...
 ```
 
+A lock inside a made-to-measure box cannot be cut again, so the derived request offers that box
+as a stock container `<type>@<revision>#<n>` at the size, price and tare the approved artifact
+records, while new boxes are still cut to measure. `PlanRevision.stockCutBoxes(request,
+artifact, revision)` is that step on its own:
+
+```java
+import com.packvium.artifacts.OperationalArtifact;
+import com.packvium.revisions.PlanRevision;
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.List;
+import java.util.Map;
+
+Object request = JsonReader.parse("""
+        {"units": {"length": "mm"}, "configuration": {"time_limit_ms": 60000},
+         "items": [{"id": "cube", "quantity": 8, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+         "containers": [{"id": "machine", "inner_dimensions": {"length": "1510", "width": "1510", "height": "1510"},
+                         "made_to_measure": {"minimum": {"length": "60", "width": "60", "height": "60"},
+                                             "increment": {"length": "25", "width": "25", "height": "25"},
+                                             "cost_per_square_metre_minor": 1000}}]}
+        """);
+Map<String, Object> approved = OperationalArtifact.build(request, RequestPacker.pack(request));
+Map<String, Object> locked = PlanRevision.applyEvents(request, List.of(Map.of("sequence", 1L,
+        "type", "placement_locked", "placement", Map.of("item_type", "cube", "container_type", "machine",
+                "container_instance", 1L, "position", Map.of("x", "0", "y", "0", "z", "0"), "orientation", "LWH"))));
+Map<String, Object> stocked = PlanRevision.stockCutBoxes(locked, approved, 1);
+System.out.println(((List<?>) stocked.get("containers")).stream()
+        .map(container -> ((Map<?, ?>) container).get("id")).toList());   // [machine, machine@1#1]
+```
+
 `verifyChain` reports every way a stored chain fails to be what its root and events derive
 (`revision_number`, `parent_mismatch`, `sequence_gap`, `request_mismatch`,
-`artifact_mismatch`, `invalid_revision`) without stopping at the first. A revision that
+`artifact_mismatch`, `artifact_required`, `invalid_revision`) without stopping at the first;
+`artifact_required` is a revision that locks into a made-to-measure box checked without the
+artifact it was recorded against. A revision that
 cannot be built is refused with `PlanRevisionException`, whose `errorCode()` is
 `invalid_revision`, `invalid_event`, `event_conflict`, `invalid_artifact` or a canonical-form
 code. `RevisionOutcomes.record` appends a revision's events to an `OutcomeLedger` as
@@ -690,7 +889,9 @@ There are two different ways for a lock to fail, and they are reported different
   `LockSetError` before anything is solved.
 
 A lock is addressed by container index, item type, exact position ticks and orientation,
-never by item id. Locks have no field in the JSON request; they are a library feature.
+never by item id. A lock read from a plan also carries the placement's `placement_id`, and is
+then checked by it: the container index is a position in the result's emitted order, which the
+contract does not fix. Locks have no field in the JSON request; they are a library feature.
 Your own constraints still apply alongside a lock: `Locks.resolveWithLocks(request, locks,
 extensions)` keeps every constraint in `extensions`, and `RequestPacker.pack(request,
 extensions)` adds caller constraints to the request's own policy rules rather than
@@ -811,7 +1012,7 @@ shared by every Packvium language.
 | --- | --- |
 | [`Basic.java`](examples/Basic.java) | The smallest useful call: items go in and placements come out. |
 | [`Objectives.java`](examples/Objectives.java) | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently. |
-| [`Constraints.java`](examples/Constraints.java) | Upright-only, floor-only, top-load limits and tags, and how to read why an item was refused. |
+| [`Constraints.java`](examples/Constraints.java) | Upright-only, floor-only, top-load limits and tags, how to read why an item was refused, and a pallet whose load overhangs its deck. |
 | [`Limits.java`](examples/Limits.java) | Fleet and vehicle limits: obstacles, `max_items`, tag limits, eligible container tags and `max_containers`. |
 | [`Trucking.java`](examples/Trucking.java) | A van with axle ratings on a three-stop route: axle loads, unloading and loading order, and what the driver can reach. |
 | [`FixedPlacements.java`](examples/FixedPlacements.java) | Pack a trailer that is already partly loaded, and see what is refused when the record cannot be true. |
@@ -821,19 +1022,19 @@ shared by every Packvium language.
 | [`Errors.java`](examples/Errors.java) | Turn a refused request into a useful answer, the way a web handler would. |
 | [`Reproducibility.java`](examples/Reproducibility.java) | The same answer on every run: an effort budget instead of a clock, and how to read `termination`. |
 | [`Extensions.java`](examples/Extensions.java) | Rules the request has no field for: a custom constraint, solution scorer and container selector. |
-| [`Shapes.java`](examples/Shapes.java) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, and a cushion that compresses until the crush limit refuses it. |
-| [`Nested.java`](examples/Nested.java) | Units go into cartons and cartons go onto a pallet, in one call. |
+| [`Shapes.java`](examples/Shapes.java) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, a hull turned by a signed rotation, a gusseted pouch, and a cushion that compresses until the crush limit refuses it. |
+| [`Nested.java`](examples/Nested.java) | Units go into cartons and cartons go onto a pallet, in one call, greedily and with a beam across levels. |
 | [`Commerce.java`](examples/Commerce.java) | Rate a shipment, apply an eligibility rule and pin a catalog version. |
 | [`Execution.java`](examples/Execution.java) | Turn a result into a work order, then let an operator pin a box and see both ways a lock can fail. |
 | [`Artifacts.java`](examples/Artifacts.java) | Hand a result to a system with no engine: one document with geometry and provenance, exported as CSV, a printable work order and canonical JSON. |
-| [`Revisions.java`](examples/Revisions.java) | Replan a half-loaded job: record a lock and a missing item against the approved plan, keep the loaded box in place, and audit the chain. |
+| [`Revisions.java`](examples/Revisions.java) | Replan a half-loaded job: record a lock and a missing item against the approved plan, keep the loaded box in place, audit the chain, and keep a box already cut to measure as stock. |
 | [`Intelligence.java`](examples/Intelligence.java) | Prove a carton change is better before publishing it: per-order Pareto comparison, a withheld proposal, holdout replay. |
 
 Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.9.0.jar examples/Objectives.java
+java -cp target/packvium-1.10.0.jar examples/Objectives.java
 ```
 
 ## Command line
@@ -844,7 +1045,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.9.0.jar
+  | java -jar target/packvium-1.10.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -892,13 +1093,10 @@ The Java port differs from the others in a few places:
   replay follow the Python engine, as the .NET and Go ports do. Where Python returns `None`, these
   return an empty `Optional`.
 
-`container.pallet_overhang_limit` is reserved in the request format but not implemented by
-any engine yet. A request that sets it is refused with `unsupported_feature`.
-
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.9.0
-corresponds to Packvium 1.9.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.10.0
+corresponds to Packvium 1.10.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

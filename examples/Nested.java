@@ -10,6 +10,7 @@ import com.packvium.result.PackingResult;
 import com.packvium.unit.Weight;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Nested packing: cartons into a pallet, in one call.
@@ -17,7 +18,7 @@ import java.util.Optional;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Nested.java
+ *     java -cp target/packvium-1.10.0.jar examples/Nested.java
  * </pre>
  *
  * <p>Real fulfilment is rarely one level. Units go into cartons, cartons go onto a pallet, and
@@ -28,8 +29,9 @@ import java.util.Optional;
  *
  * <p>The levels stay independent on purpose. Level two does not reach back and repack level one
  * to get a better pallet, because that would make the carton contents depend on the pallet, and
- * a carton you already taped shut cannot be repacked. If you want that trade-off explored, run
- * the packer yourself with different carton sets and compare.
+ * a carton you already taped shut cannot be repacked. To explore that trade-off,
+ * {@code new NestedPacker(3)} carries the three best carton sets up a level and keeps the one
+ * whose pallet scores best.
  */
 public final class Nested {
     public static void main(String[] arguments) {
@@ -92,5 +94,23 @@ public final class Nested {
         int cartons = result.levels().get(0).containers().size();
         int pallets = result.levels().get(result.levels().size() - 1).containers().size();
         System.out.printf("%d carton(s) travelling on %d pallet(s)\n", cartons, pallets);
+
+        // The run above is greedy: level one keeps its own best carton set and level two packs
+        // whatever it was handed. A level beam width of K carries the K best carton sets up
+        // instead, and the pallet's score -- the outermost level's -- picks the winner. A width
+        // of 1 is the greedy chain, answer for answer.
+        System.out.print("\n");
+        for (int width : new int[] {1, 3}) {
+            List<PackingResult> chain = new NestedPacker(width).pack(items, levels).levels();
+            PackingResult cartonLevel = chain.get(0);
+            String cartonsUsed = cartonLevel.containers().stream()
+                    .map(packed -> packed.container().id()).collect(Collectors.joining(", "));
+            System.out.printf("level_beam_width=%d: cartons %s (cost %d), pallet unused volume %d ppm\n", width,
+                    cartonsUsed, cartonLevel.score().get(2), chain.get(1).score().get(3));
+        }
+
+        // Under a width of 3 the carton level is dearer on its own -- two large boxes instead of
+        // a large and a small one -- and it wins anyway, because the pallet built from those
+        // cartons wastes less space. That is the trade the greedy chain cannot see.
     }
 }

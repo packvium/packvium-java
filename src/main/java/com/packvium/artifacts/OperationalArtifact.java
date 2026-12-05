@@ -40,7 +40,7 @@ public final class OperationalArtifact {
      * The engine's own name is deliberately not recorded: four correct builders naming
      * themselves would emit four different documents.
      */
-    public static final String SUITE_VERSION = "1.9.0";
+    public static final String SUITE_VERSION = "1.10.0";
 
     /** The deterministic part of {@code result.algorithm}; {@code duration_ms} is wall-clock time. */
     public static final List<String> SOLVER_FIELDS = List.of(
@@ -77,7 +77,7 @@ public final class OperationalArtifact {
             throw new OperationalArtifactException("invalid_result", "a result is a JSON object");
         }
         requireObjects(resultObject);
-        Map<String, Object> plan = plan(requestObject, resultObject, loadingOrders);
+        Map<String, Object> plan = plan(requestObject, withoutPlacementIds(resultObject), loadingOrders);
 
         List<?> containers = list(resultObject.get("containers"), "result.containers");
         Object[] units = units(containers);
@@ -408,6 +408,34 @@ public final class OperationalArtifact {
                 }
             }
         }
+    }
+
+    /**
+     * The result as the v1 artifact reads it: every placement without its {@code placement_id}.
+     * v1 is closed, and its embedded plan and placement references predate the id, so a plan built
+     * from a result that carries ids would otherwise gain a field inside a closed document. The id
+     * is recoverable from what v1 does carry: the canonical JSON of the result's
+     * {@code containers[container_index].id} and the reference's {@code position_ticks},
+     * {@code item_type} and {@code orientation}. Read after {@link #requireObjects}, so every entry
+     * is an object; copies only what it changes, O(P).
+     */
+    private static Map<String, ?> withoutPlacementIds(Map<?, ?> result) {
+        List<?> containers = list(result.get("containers"), "result.containers");
+        List<Object> stripped = new ArrayList<>(containers.size());
+        for (int index = 0; index < containers.size(); index++) {
+            List<Object> placements = new ArrayList<>();
+            for (Object placement : placements(index, containers.get(index))) {
+                Map<Object, Object> copy = new LinkedHashMap<>((Map<?, ?>) placement);
+                copy.remove("placement_id");
+                placements.add(copy);
+            }
+            Map<Object, Object> container = new LinkedHashMap<>((Map<?, ?>) containers.get(index));
+            container.put("placements", placements);
+            stripped.add(container);
+        }
+        Map<Object, Object> copy = new LinkedHashMap<>(result);
+        copy.put("containers", stripped);
+        return stringKeyed(copy);
     }
 
     private static List<?> placements(int index, Object container) {

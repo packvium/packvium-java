@@ -20,16 +20,38 @@ import java.util.function.Function;
  * container types, O(t + c) memory, once per result.
  */
 final class Bound {
-    /** Where each covered objective reads {@code (L0, L1, L2, L3, L4)} in its own score order. */
-    private static final Map<String, int[]> ORDERS = Map.of(
-            "default", new int[] {0, 1, 2, 3, 4},
-            "lowest_cost", new int[] {0, 2, 1, 3, 4});
+    /**
+     * Where each covered objective reads {@code (L0, L1, L2, L3, L4)} in its own score order, a
+     * named term standing for the one key only that objective ranks by.
+     */
+    private static final Map<String, List<Key>> ORDERS = Map.of(
+            "default", List.of(at(0), at(1), at(2), at(3), at(4)),
+            "lowest_cost", List.of(at(0), at(2), at(1), at(3), at(4)),
+            "maximum_value", List.of(at(0), term("value_forgone"), at(1), at(2), at(3)),
+            "open_dimension_height", List.of(at(0), term("achieved_height"), at(1), at(2), at(3)),
+            "maximum_volume", List.of(term("unpacked_volume_ppm"), at(0), at(1), at(2), at(3)));
     private static final BigInteger MAX_BOUND_SUM = BigInteger.TEN.pow(30);
     private static final BigInteger MAX_BOUND_VALUE = BigInteger.valueOf(9007199254740991L);
     private static final BigInteger SCORE_SCALE = BigInteger.valueOf(1_000_000);
     private static final List<String> GAP_FIELDS = List.of("gap_key", "absolute_gap", "relative_gap");
 
     private Bound() {
+    }
+
+    /** One score position: a bound entry by index, or the named term when {@code term} is set. */
+    private record Key(int position, String term) {
+    }
+
+    /** The request as the bound reads it: runs sorted ascending, and every container type. */
+    private record Inputs(List<Run> volumes, List<Run> weights, boolean shrinks, List<Type> types) {
+    }
+
+    private static Key at(int position) {
+        return new Key(position, null);
+    }
+
+    private static Key term(String name) {
+        return new Key(-1, name);
     }
 
     /** Values sorted ascending, each with how many instances carry it. */
@@ -121,7 +143,7 @@ final class Bound {
     private static Stated stated(Object request, Object status, Ordered<ItemSpec> items,
             Ordered<ContainerSpec> containers) {
         Object name = Json.get(Json.get(request, "configuration", Map.of()), "objective", "default");
-        int[] order = name instanceof String text ? ORDERS.get(text) : null;
+        List<Key> order = name instanceof String text ? ORDERS.get(text) : null;
         if (order == null) {
             return new Stated(null, "objective " + PyFormat.repr(name) + " has no bound");
         }
@@ -134,19 +156,64 @@ final class Bound {
         if (Json.isText(status, "invalid_result")) {
             return new Stated(null, "status is 'invalid_result'");
         }
-        List<BigInteger> bound = inputs(items, containers);
+        Inputs inputs = inputs(items, containers);
+        List<BigInteger> bound = lowerBound(inputs.volumes(), inputs.weights(), inputs.shrinks(), inputs.types());
         if (bound == null) {
             return new Stated(null, "the request is past a declared ceiling");
         }
-        List<BigInteger> ordered = new ArrayList<>(order.length);
-        for (int position : order) {
-            ordered.add(bound.get(position));
+        List<BigInteger> ordered = new ArrayList<>(order.size());
+        for (Key key : order) {
+            ordered.add(key.term() == null ? bound.get(key.position())
+                    : objectiveTerm(key.term(), items, inputs, bound.get(0)));
+        }
+        if (ordered.stream().anyMatch(value -> value.compareTo(MAX_BOUND_VALUE) > 0)) {
+            return new Stated(null, "the " + name + " key is past the portable ceiling");
         }
         return new Stated(ordered, "");
     }
 
+    /**
+     * The key only one objective ranks by, each conditional on {@code L0} like the five: the least
+     * value forgone and the least summed top of a packing leaving {@code unpacked} behind, and the
+     * least unpacked share of requested volume any packing scores. O(t log t + c).
+     */
+    private static BigInteger objectiveTerm(String name, Ordered<ItemSpec> items, Inputs inputs,
+            BigInteger unpacked) {
+        if (name.equals("value_forgone")) {
+            return smallest(valueRuns(items), unpacked);
+        }
+        if (inputs.shrinks()) {
+            return BigInteger.ZERO;
+        }
+        List<Run> volumes = inputs.volumes();
+        if (name.equals("achieved_height")) {
+            BigInteger placed = count(volumes).subtract(unpacked);
+            List<BigInteger> floors = positive(column(inputs.types(), Type::baseArea));
+            return placed.signum() > 0 && !floors.isEmpty()
+                    ? Exact.ceilDiv(smallest(volumes, placed), maximum(floors)) : BigInteger.ZERO;
+        }
+        BigInteger requested = sum(volumes);
+        BigInteger capacity = capacityTotal(column(inputs.types(), Type::usable),
+                column(inputs.types(), Type::quantity));
+        if (requested.signum() == 0 || capacity == null) {
+            return BigInteger.ZERO;
+        }
+        return Exact.ceilDiv(requested.subtract(capacity).max(BigInteger.ZERO).multiply(SCORE_SCALE), requested);
+    }
+
+    /** Each item type's value, an absent or zero one as 0, sorted ascending (stable). */
+    private static List<Run> valueRuns(Ordered<ItemSpec> items) {
+        List<Run> values = new ArrayList<>();
+        for (ItemSpec spec : items.values()) {
+            BigInteger value = Json.truthy(spec.value()) ? Json.integer(spec.value(), "value") : BigInteger.ZERO;
+            values.add(new Run(value, Json.integer(spec.quantity(), "quantity")));
+        }
+        values.sort(Comparator.comparing(Run::value));
+        return values;
+    }
+
     /** The request as the bound reads it, every instance (fixed ones included) and every type, bounded. */
-    private static List<BigInteger> inputs(Ordered<ItemSpec> items, Ordered<ContainerSpec> containers) {
+    private static Inputs inputs(Ordered<ItemSpec> items, Ordered<ContainerSpec> containers) {
         List<Run> volumes = new ArrayList<>();
         List<Run> weights = new ArrayList<>();
         boolean shrinks = false;
@@ -170,7 +237,7 @@ final class Bound {
         Comparator<Run> byValue = Comparator.comparing(Run::value);
         volumes.sort(byValue);
         weights.sort(byValue);
-        return lowerBound(volumes, weights, shrinks, types);
+        return new Inputs(volumes, weights, shrinks, types);
     }
 
     private static List<BigInteger> column(List<Type> containers, Function<Type, BigInteger> field) {

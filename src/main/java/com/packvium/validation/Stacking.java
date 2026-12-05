@@ -178,6 +178,40 @@ final class Stacking {
         }
     }
 
+    /**
+     * A floor placement on a pallet rests on its overlap with the deck alone, judged by the ratio
+     * and centre-of-gravity rule a supporting item would be. O(p).
+     */
+    static void checkDeckSupport(List<Entry> entries, ContainerSpec.Deck deck, Ratio globalSupport,
+            List<ResultIssue> issues) {
+        Cuboid surface = new Cuboid(deck.x(), deck.y(), BigInteger.ONE.negate(), deck.length(), deck.width(),
+                BigInteger.ONE);
+        for (Entry entry : entries) {
+            ItemSpec spec = entry.spec();
+            Cuboid envelope = entry.envelope();
+            if (spec == null || envelope.z.signum() != 0) {
+                continue;
+            }
+            Ratio required = globalSupport.compareTo(spec.minimumSupportRatio()) < 0 ? spec.minimumSupportRatio()
+                    : globalSupport;
+            if (required.compareTo(BigInteger.ZERO) <= 0) {
+                continue;
+            }
+            BigInteger dx = envelope.x2.min(deck.x2()).subtract(envelope.x.max(deck.x()));
+            BigInteger dy = envelope.y2.min(deck.y2()).subtract(envelope.y.max(deck.y()));
+            BigInteger area = dx.signum() > 0 && dy.signum() > 0 ? dx.multiply(dy) : BigInteger.ZERO;
+            String itemId = PyFormat.str(entry.id());
+            if (area.compareTo(requiredSupportArea(envelope.baseArea, ContainerCheck.ratioPpm(required))) < 0) {
+                issues.add(new ResultIssue("insufficient_support", itemId + ": "
+                        + PyFormat.fixed6(Ratio.of(area, envelope.baseArea).toDouble()) + " < "
+                        + PyFormat.fixed6(required.toDouble()) + " on the deck"));
+            } else if (area.shiftLeft(1).compareTo(envelope.baseArea) <= 0
+                    && !centroidSupported(envelope, List.of(surface))) {
+                issues.add(new ResultIssue("centre_of_gravity_unsupported", itemId + ": centroid outside the deck"));
+            }
+        }
+    }
+
     private static List<Cuboid> surfaces(List<Entry> entries, List<Edge> supporting) {
         List<Cuboid> surfaces = new ArrayList<>(supporting.size());
         for (Edge edge : supporting) {
@@ -557,8 +591,8 @@ final class Stacking {
             return footprint.multiply(compressedHeight(sides[2], footprint, spec, load));
         }
         if (spec != null && spec.isConvexHull() && spec.hullVertices() != null) {
-            return Geometry.hullVolume(Geometry.rotateHull(spec.hullVertices(),
-                    Geometry.axes(Json.text(Json.at(placement, "orientation"), "orientation"))));
+            // A proper rotation keeps the volume, so the authored vertices answer for every orientation.
+            return Geometry.hullVolume(spec.hullVertices());
         }
         List<Vertex> solid = placedHull(envelope, placement, spec);
         if (solid.equals(envelope.vertices())) {
@@ -577,10 +611,13 @@ final class Stacking {
      * request allows it and the reported box matches, otherwise the envelope's corners.
      */
     static List<Vertex> placedHull(Cuboid envelope, Object placement, ItemSpec spec) {
-        if (spec == null || spec.hullVertices() == null || !spec.isConvexHull() || spec.stopIndex() != null) {
+        if (spec == null || spec.hullVertices() == null || !spec.isConvexHull() || spec.stopIndex() != null
+                || !Geometry.isRotation(Json.at(placement, "orientation"))) {
             return envelope.vertices();
         }
-        int[] axes = Geometry.axes(Json.text(Json.at(placement, "orientation"), "orientation"));
+        // isRotation admitted it, and only a string names a rotation.
+        String code = (String) Json.at(placement, "orientation");
+        int[] axes = Geometry.axes(code);
         List<BigInteger> dimensions = spec.dimensions();
         if (!envelope.length.equals(dimensions.get(axes[0])) || !envelope.width.equals(dimensions.get(axes[1]))
                 || !envelope.height.equals(dimensions.get(axes[2]))) {
@@ -588,7 +625,7 @@ final class Stacking {
         }
         Vertex origin = new Vertex(envelope.x, envelope.y, envelope.z);
         List<Vertex> placed = new ArrayList<>();
-        for (Vertex vertex : Geometry.rotateHull(spec.hullVertices(), axes)) {
+        for (Vertex vertex : Geometry.rotateHull(spec.hullVertices(), code)) {
             placed.add(origin.plus(vertex));
         }
         return placed;

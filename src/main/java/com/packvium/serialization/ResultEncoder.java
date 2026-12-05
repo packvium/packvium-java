@@ -6,6 +6,7 @@ import com.packvium.constraint.VolumeReserve;
 import com.packvium.domain.LatticeSummary;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.Placement;
+import com.packvium.domain.PlacementId;
 import com.packvium.domain.UnpackedItem;
 import com.packvium.result.PackingResult;
 import com.packvium.support.Formats;
@@ -47,6 +48,8 @@ public final class ResultEncoder {
         out.put("containers", result.containers().stream().map(this::container).toList());
         out.put("unpacked_items", result.unpacked().stream().map(ResultEncoder::unpacked).toList());
         out.put("catalog_versions_used", List.of());
+        // Absent unless the request declared one, so every other request keeps its bytes.
+        result.currency().ifPresent(code -> out.put("currency", code));
         out.put("warnings", result.warnings());
         out.put("alternatives", includeAlternatives
                 ? result.alternatives().stream().map(alternative -> encode(alternative, false)).toList()
@@ -74,8 +77,8 @@ public final class ResultEncoder {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", packed.id());
         out.put("container_type", container.id());
-        out.put("inner_dimensions", container.innerDimensions().toMap(lengthUnit));
-        out.put("outer_dimensions", container.outerDimensions().orElse(container.innerDimensions()).toMap(lengthUnit));
+        out.put("inner_dimensions", container.declaredInner().toMap(lengthUnit));
+        out.put("outer_dimensions", container.outerDimensions().orElse(container.declaredInner()).toMap(lengthUnit));
         // Present exactly when the container conforms to its contents, so a rigid
         // container's bytes are unchanged.
         packed.achievedDimensions().ifPresent(achieved -> out.put("achieved_dimensions", achieved.toMap(lengthUnit)));
@@ -95,7 +98,7 @@ public final class ResultEncoder {
         out.put("void_fill_reserve_ticks3", VolumeReserve.reserved(container).toString());
         List<Object> placements = new ArrayList<>();
         for (Placement placement : packed.placements()) {
-            placements.add(placement(placement));
+            placements.add(placement(placement, packed.id()));
         }
         out.put("placements", placements);
         packed.latticeSummary().ifPresent(summary -> out.put("lattice_summary", lattice(summary)));
@@ -113,13 +116,14 @@ public final class ResultEncoder {
         return out;
     }
 
-    private Map<String, Object> placement(Placement placement) {
+    private Map<String, Object> placement(Placement placement, String containerId) {
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("placement_id", PlacementId.of(containerId, placement));
         out.put("item_id", placement.instance().id());
         out.put("item_type", placement.instance().item().id());
         out.put("position", placement.position().toMap(lengthUnit));
         out.put("dimensions", placement.dimensions().toMap(lengthUnit));
-        out.put("orientation", placement.rotation().name());
+        out.put("orientation", placement.rotation().code());
         out.put("support_ratio", Formats.fixed6(placement.supportRatio()));
         out.put("top_load", placement.topLoad().toMap(weightUnit));
         // Absent unless true, so a request without fixed placements keeps its bytes.
@@ -136,7 +140,7 @@ public final class ResultEncoder {
     private Map<String, Object> lattice(LatticeSummary summary) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("item_type", summary.itemType());
-        out.put("orientation", summary.rotation().name());
+        out.put("orientation", summary.rotation().code());
         out.put("physical_dimensions", summary.physical().toMap(lengthUnit));
         out.put("envelope_dimensions", summary.envelope().toMap(lengthUnit));
         out.put("nx", summary.nx());

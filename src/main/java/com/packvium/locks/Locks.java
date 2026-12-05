@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -92,7 +93,8 @@ public final class Locks {
                 Map<?, ?> ticks = reference.get("position_ticks") instanceof Map<?, ?> map ? map : Map.of();
                 locks.add(new PlacementLock(containerIndex, String.valueOf(reference.get("item_type")),
                         String.valueOf(reference.get("orientation")),
-                        tick(ticks, "x"), tick(ticks, "y"), tick(ticks, "z")));
+                        List.of(tick(ticks, "x"), tick(ticks, "y"), tick(ticks, "z")),
+                        placementId(reference.get("placement_id"))));
             }
         }
         return List.copyOf(locks);
@@ -147,11 +149,10 @@ public final class Locks {
         List<PlacementLock> lockSet = List.copyOf(locks);
         refuseAContradictorySet(lockSet, RequestDecoder.itemsById(request));
         Map<String, Object> result = RequestPacker.pack(request, lockRegistry(lockSet, base));
-        Set<PlacedKey> placed = placed(result);
+        Set<Object> placed = placed(result);
         List<PlacementLock> missing = new ArrayList<>();
         for (PlacementLock lock : lockSet) {
-            if (!placed.contains(new PlacedKey(lock.containerIndex(), lock.itemType(), lock.orientation(),
-                    lock.positionTicks()))) {
+            if (!placed.contains(lockKey(lock))) {
                 missing.add(lock);
             }
         }
@@ -208,16 +209,42 @@ public final class Locks {
         }
     }
 
-    /** A placement keyed the way a lock addresses one. */
+    /** A placement keyed by where a lock without an id addresses one. */
     private record PlacedKey(int containerIndex, String itemType, String orientation, List<Long> positionTicks) {
     }
 
+    /** A placement keyed by its {@code placement_id}. */
+    private record PlacedId(String placementId) {
+    }
+
+    private static Object lockKey(PlacementLock lock) {
+        return lock.placementId().<Object>map(PlacedId::new).orElseGet(() -> new PlacedKey(lock.containerIndex(),
+                lock.itemType(), lock.orientation(), lock.positionTicks()));
+    }
+
     /**
-     * Every placement in the result, keyed the way a lock addresses one. The container index is
-     * the container's position in the emitted list, the order the execution plan indexes.
+     * A plan reference's {@code placement_id}, absent when null; a value that is not a string
+     * cannot name this lock's placement.
      */
-    private static Set<PlacedKey> placed(Map<String, Object> result) {
-        Set<PlacedKey> placed = new HashSet<>();
+    private static Optional<String> placementId(Object value) {
+        if (value == null) {
+            return Optional.empty();
+        }
+        if (!(value instanceof String identifier)) {
+            throw new IllegalArgumentException(value + " is not the placement id of this lock");
+        }
+        return Optional.of(identifier);
+    }
+
+    /**
+     * Every placement in the result, keyed both ways a lock addresses one ({@link #lockKey}). The
+     * container index is the container's position in the emitted list, the order the execution
+     * plan indexes; {@code placement_id} names the container by id instead and is unique in a
+     * valid result, so it finds the placement whatever order the re-solve emitted its containers
+     * in. O(P).
+     */
+    private static Set<Object> placed(Map<String, Object> result) {
+        Set<Object> placed = new HashSet<>();
         List<?> containers = list(result.get("containers"));
         for (int index = 0; index < containers.size(); index++) {
             for (Object entry : list(((Map<?, ?>) containers.get(index)).get("placements"))) {
@@ -235,6 +262,9 @@ public final class Locks {
                 if (ticks.size() == 3) {
                     placed.add(new PlacedKey(index, String.valueOf(placement.get("item_type")),
                             String.valueOf(placement.get("orientation")), List.copyOf(ticks)));
+                    if (placement.get("placement_id") instanceof String identifier) {
+                        placed.add(new PlacedId(identifier));
+                    }
                 }
             }
         }

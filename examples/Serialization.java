@@ -14,7 +14,7 @@ import java.util.Map;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Serialization.java
+ *     java -cp target/packvium-1.10.0.jar examples/Serialization.java
  * </pre>
  *
  * <p>Everything the library can do is reachable over one JSON document, and that is not a
@@ -42,10 +42,14 @@ public final class Serialization {
     // instead, so it stops at the same point on every machine, and the time limit is only a
     // safety fuse far above what this needs. Reproducibility.java shows what happens when the
     // clock does decide.
+    //
+    // `currency` names the money every `*_minor` amount is counted in. The engine never converts
+    // or compares it -- it echoes it on the result, and refuses a rate card that says otherwise.
     // ---------------------------------------------------------------------------------------
     private static final String REQUEST = """
             {
               "units": {"length": "mm"},
+              "currency": "EUR",
               "configuration": {
                 "objective": "lowest_landed_cost",
                 "dimensional_weight_divisor": 5000,
@@ -81,10 +85,32 @@ public final class Serialization {
                     "weight_brackets_g": [5000, 10000, 30000],
                     "prices_minor": [890, 1240, 2050],
                     "minimum_charge_minor": 650,
-                    "fuel_surcharge_permille": 78
+                    "fuel_surcharge_permille": 78,
+                    "currency": "EUR"
                   }
                 }
               ]
+            }
+            """;
+
+    // Half of a cube, cut along a vertical diagonal. Its partner is the same wedge turned half a
+    // turn about the vertical, `-L-W+H`, which no letter code names.
+    private static final String WEDGES = """
+            {
+              "units": {"length": "mm"},
+              "configuration": {"effort_budget": {"max_search_nodes": 20000}, "time_limit_ms": 60000},
+              "items": [{
+                "id": "wedge", "quantity": 2, "weight": "1 kg", "shape_type": "convex_hull",
+                "dimensions": {"length": "100", "width": "100", "height": "100"},
+                "hull_vertices": [
+                  {"x": "0", "y": "0", "z": "0"}, {"x": "100", "y": "0", "z": "0"},
+                  {"x": "0", "y": "100", "z": "0"}, {"x": "0", "y": "0", "z": "100"},
+                  {"x": "100", "y": "0", "z": "100"}, {"x": "0", "y": "100", "z": "100"}
+                ],
+                "allowed_rotations": ["LWH", "-L-W+H"]
+              }],
+              "containers": [{"id": "crate", "quantity": 1,
+                              "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]
             }
             """;
 
@@ -107,7 +133,12 @@ public final class Serialization {
                 JsonWriter.write(containers.stream().map(container -> container.get("container_type")).toList()));
         System.out.printf("placed      %d\n", placed);
         System.out.printf("unplaced    %s\n", JsonWriter.write(result.get("unpacked_items")));
+        System.out.printf("currency    %s  <- the request's own, echoed; it never changes the score\n",
+                result.get("currency"));
 
+        // `placement_id` is the placement's own identity: the canonical JSON of its container,
+        // position in ticks, item type and orientation. It is the same in every engine, so a fixed
+        // placement or a lock can quote it instead of matching coordinates by hand.
         System.out.print("\none placement, in full:\n");
         Map<?, ?> firstPlacement = objects(containers.get(0).get("placements")).get(0);
         System.out.print(prefix(prettyJson(firstPlacement), 320) + " ...\n");
@@ -156,9 +187,34 @@ public final class Serialization {
             System.out.printf("unknown objective: %s\n", prefix(refusal.getMessage(), 100));
         }
 
+        // A rate card priced in another currency than the request is refused, at its own
+        // pointer, rather than added to a total in the wrong money.
+        Map<?, ?> box = (Map<?, ?>) ((List<?>) request.get("containers")).get(0);
+        Map<String, Object> dollars = with(request, "containers",
+                List.of(with(box, "rate_table", with((Map<?, ?>) box.get("rate_table"), "currency", "USD"))));
+        try {
+            RequestPacker.pack(dollars);
+        } catch (IllegalArgumentException refusal) {
+            System.out.printf("rate card in USD: %s\n", refusal.getMessage());
+        }
+
+        // The rotation vocabulary has 24 codes. The six letter codes turn a box; the 18 signed
+        // ones, such as `-L-W+H`, are the extra turns only a non-box shape can tell apart, so
+        // they are accepted on a `convex_hull` item and refused on anything else.
+        try {
+            RequestPacker.pack(withItem(request, 0, "allowed_rotations", List.of("LWH", "-L-W+H")));
+        } catch (IllegalArgumentException refusal) {
+            System.out.printf("signed rotation on a box: %s\n", refusal.getMessage());
+        }
+        Map<String, Object> pair = RequestPacker.pack(JsonReader.parse(WEDGES));
+        System.out.printf("two wedges in one crate: %s, orientations %s\n", pair.get("status"),
+                JsonWriter.write(objects(objects(pair.get("containers")).get(0).get("placements")).stream()
+                        .map(placement -> placement.get("orientation")).toList()));
+
         // And a field the schema reserves but this engine has not implemented yet is refused by
         // name, so a request written for a newer engine fails loudly instead of being
-        // half-honoured. The list is the engine's own constant.
+        // half-honoured. The list is the engine's own constant, empty while it is caught up; a
+        // combination of implemented fields that has no defined meaning is refused the same way.
         UnsupportedFields current = UnsupportedFields.CURRENT;
         Map<String, List<String>> refused = new LinkedHashMap<>();
         refused.put("request", current.request());
@@ -170,8 +226,9 @@ public final class Serialization {
                 refused.isEmpty() ? "none" : JsonWriter.write(refused));
 
         List<Object> overhanging = new ArrayList<>((List<?>) request.get("containers"));
-        overhanging.set(0, with((Map<?, ?>) overhanging.get(0), "pallet_overhang_limit",
-                Map.of("length", "50", "width", "50")));
+        Map<String, Object> pallet = with((Map<?, ?>) overhanging.get(0), "pallet_overhang_limit",
+                Map.of("length", "50", "width", "50"));
+        overhanging.set(0, with(pallet, "axles", List.of(Map.of("position", "0"), Map.of("position", "100"))));
         try {
             RequestPacker.pack(with(request, "containers", overhanging));
         } catch (UnsupportedFeatureException refusal) {
@@ -183,9 +240,9 @@ public final class Serialization {
         // a result on stdout -- which is how the engines are checked against each other, and how
         // you would call this from a language with no binding yet:
         //
-        //     echo '<request json>' | java -jar target/packvium-1.9.0.jar
+        //     echo '<request json>' | java -jar target/packvium-1.10.0.jar
         // -----------------------------------------------------------------------------------
-        System.out.print("\nthe CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.9.0.jar\n");
+        System.out.print("\nthe CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.10.0.jar\n");
     }
 
     private static List<Map<?, ?>> objects(Object list) {

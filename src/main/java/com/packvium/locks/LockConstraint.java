@@ -61,10 +61,10 @@ final class LockConstraint implements PlacementConstraint {
         Set<PlacementLock.Slot> filled = new HashSet<>();
         for (Placement placement : context.placements()) {
             if (placement.instance().item().id().equals(itemType)) {
-                filled.add(slot(placement.rotation().name(), placement.position()));
+                filled.add(slot(placement.rotation().code(), placement.position()));
             }
         }
-        PlacementLock.Slot candidateSlot = slot(context.rotation().name(), context.point());
+        PlacementLock.Slot candidateSlot = slot(context.rotation().code(), context.point());
         for (PlacementLock lock : relevant) {
             if (filled.contains(lock.slot()) || lock.slot().equals(candidateSlot)) {
                 continue;

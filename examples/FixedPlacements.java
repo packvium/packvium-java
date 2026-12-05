@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/FixedPlacements.java
+ *     java -cp target/packvium-1.10.0.jar examples/FixedPlacements.java
  * </pre>
  *
  * <p>A trailer arrives at the depot with four pallets of returns already on board. They are staying
@@ -98,6 +98,52 @@ public final class FixedPlacements {
                   collision or an overweight trailer would be wrong before the first pallet moved.
                   `cannot_hold` names the fixed set as a whole; the detail says what is wrong.
                 """);
+
+        section("4. A store pallet is loaded, and the next plan quotes it by its id");
+        Map<?, ?> loaded = placements(solve(request -> { })).stream()
+                .filter(placement -> !Boolean.TRUE.equals(placement.get("fixed"))).findFirst().orElseThrow();
+        String placementId = (String) loaded.get("placement_id");
+        System.out.printf("  placement_id: %s\n", placementId);
+        Map<String, Object> replanned = solve(request -> fixedPlacements(request).add(quote(loaded, placementId)));
+        boolean kept = placements(replanned).stream()
+                .anyMatch(placement -> Boolean.TRUE.equals(placement.get("fixed"))
+                        && placementId.equals(placement.get("placement_id")));
+        System.out.printf("  the replan keeps it: %s\n", kept);
+        String otherOrientation = placementId.replace((String) loaded.get("orientation"), "LWH");
+        try {
+            solve(request -> fixedPlacements(request).add(quote(loaded, otherOrientation)));
+        } catch (FixedPlacementException refusal) {
+            System.out.printf("  an id that names another orientation: %s, %s\n", refusal.reason(), refusal.field());
+        }
+        System.out.print("""
+
+                  Every placement carries `placement_id`, the canonical JSON of its container id,
+                  position in ticks, item type and orientation, so it is unique within a result and
+                  any engine computes the same one. A fixed placement may quote it; it must then
+                  name exactly the box the other fields describe, so a copy-paste slip is refused
+                  rather than packed around.
+                """);
+    }
+
+    /** The loaded pallet as a fixed placement: the result's own fields, and an id quoting it. */
+    private static Map<String, Object> quote(Map<?, ?> loaded, String placementId) {
+        Map<?, ?> position = (Map<?, ?>) loaded.get("position");
+        Map<String, Object> at = new LinkedHashMap<>();
+        for (String axis : List.of("x", "y", "z")) {
+            at.put(axis, ((Map<?, ?>) position.get(axis)).get("value"));
+        }
+        return object("item_type", loaded.get("item_type"), "container_type", "trailer", "position", at,
+                "orientation", loaded.get("orientation"), "placement_id", placementId);
+    }
+
+    private static List<Map<?, ?>> placements(Map<String, Object> result) {
+        Map<?, ?> trailer = (Map<?, ?>) ((List<?>) result.get("containers")).get(0);
+        return ((List<?>) trailer.get("placements")).stream().<Map<?, ?>>map(entry -> (Map<?, ?>) entry).toList();
+    }
+
+    @SuppressWarnings("unchecked") // `list` builds every array of the request as a mutable List<Object>.
+    private static List<Object> fixedPlacements(Map<String, Object> request) {
+        return (List<Object>) request.get("fixed_placements");
     }
 
     /** Solve a copy of the request with {@code change} applied to it. */

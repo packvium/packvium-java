@@ -48,9 +48,43 @@ final class ContainerCheck {
         return extent == null ? List.of(BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO) : List.of(extent);
     }
 
+    /** A pallet deck grown by the overhang the placements use past each of its edges. */
+    static List<BigInteger> palletFootprint(Object packed, ContainerSpec.Deck deck, BigInteger clearance) {
+        BigInteger lowX = deck.x();
+        BigInteger lowY = deck.y();
+        BigInteger highX = deck.x2();
+        BigInteger highY = deck.y2();
+        for (Object placement : Json.items(Json.at(packed, "placements"), "placements")) {
+            Cuboid envelope = envelope(placement, clearance);
+            lowX = lowX.min(envelope.x);
+            lowY = lowY.min(envelope.y);
+            highX = highX.max(envelope.x2);
+            highY = highY.max(envelope.y2);
+        }
+        return List.of(highX.subtract(lowX), highY.subtract(lowY));
+    }
+
+    /**
+     * What a carrier measures: a bag's package; a pallet's declared footprint or its grown deck,
+     * the larger per axis; else the declared outer, else inner size.
+     */
+    static List<BigInteger> billedSize(Object packed, ContainerSpec spec, BigInteger clearance) {
+        if (spec.flatBag()) {
+            return achievedExtent(packed, clearance);
+        }
+        if (spec.deck() == null) {
+            return spec.outer() != null ? spec.outer() : spec.inner();
+        }
+        List<BigInteger> footprint = palletFootprint(packed, spec.deck(), clearance);
+        List<BigInteger> base = spec.outer() != null ? spec.outer()
+                : List.of(spec.deck().length(), spec.deck().width(), spec.inner().get(2));
+        return List.of(base.get(0).max(footprint.get(0)), base.get(1).max(footprint.get(1)), base.get(2));
+    }
+
     /**
      * {@code achieved_dimensions} is present exactly when the container declares a soft size, and
-     * equals the tight extent; a flat bag's extent must pass the girth rule.
+     * equals the tight extent, a pallet's footprint being its grown deck; a bag's extent must pass
+     * the girth rule.
      */
     static void checkAchievedExtent(Object packed, ContainerSpec spec, BigInteger clearance, List<ResultIssue> issues) {
         Object reported = Json.get(packed, "achieved_dimensions");
@@ -63,6 +97,10 @@ final class ContainerCheck {
             return;
         }
         List<BigInteger> extent = achievedExtent(packed, clearance);
+        if (spec.deck() != null) {
+            List<BigInteger> footprint = palletFootprint(packed, spec.deck(), clearance);
+            extent = List.of(footprint.get(0), footprint.get(1), extent.get(2));
+        }
         List<Object> stated = null;
         if (Json.isDict(reported)) {
             stated = new ArrayList<>();
@@ -76,9 +114,10 @@ final class ContainerCheck {
         }
         BigInteger lengthGirth = extent.get(0).add(extent.get(2));
         BigInteger widthGirth = extent.get(1).add(extent.get(2));
-        if (spec.flatBag() && (lengthGirth.compareTo(spec.inner().get(0)) > 0 || widthGirth.compareTo(spec.inner().get(1)) > 0)) {
+        if (spec.flatBag() && (lengthGirth.compareTo(spec.inner().get(0)) > 0 || widthGirth.compareTo(spec.girthWidth()) > 0)) {
             issues.add(new ResultIssue("bag_girth_exceeded", packedId + ": a + c = " + lengthGirth + ", b + c = "
-                    + widthGirth + ", flat size " + spec.inner().get(0) + " x " + spec.inner().get(1)));
+                    + widthGirth + ", flat size " + spec.inner().get(0) + " x " + spec.inner().get(1)
+                    + (spec.sideGusset().signum() != 0 ? ", side gusset " + spec.sideGusset() : "")));
         }
         packedId.verify();
     }
@@ -155,6 +194,9 @@ final class ContainerCheck {
             }
         }
         List<Object> reportedInner = reportedTicks(Json.get(packed, "inner_dimensions"));
+        if (!matches(reportedInner, fabricated) && reserveCut(packed, spec, machine, fabricated, reportedInner)) {
+            fabricated = reportedInner.stream().map(Json::strictInt).toList();
+        }
         if (!matches(reportedInner, fabricated)) {
             issues.add(new ResultIssue("fabricated_dimensions_mismatch", containerId + ": reported "
                     + optionalTuple(reportedInner) + ", computed " + PyFormat.intTuple(fabricated)));
@@ -187,6 +229,36 @@ final class ContainerCheck {
                     + ", computed " + gross));
         }
         return spec.fabricated(fabricated, outer, cost, tare);
+    }
+
+    /**
+     * Whether a reported box larger than the tight cut is a reserve cut: the tight box breaks the
+     * void-fill reserve, and the reported one is on the machine grid between the tight box and the
+     * maximum. That it keeps the reserve is the ordinary reserve check's. Reads the reported used
+     * volume, which {@code used_volume_mismatch} holds to the placements. O(1).
+     */
+    private static boolean reserveCut(Object packed, ContainerSpec spec, MachineSpec machine, List<BigInteger> tight,
+            List<Object> reported) {
+        if (spec.voidFillReserveRatio().numerator().signum() == 0 || reported == null
+                || !reported.stream().allMatch(side -> Json.strictInt(side) != null)) {
+            return false;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            BigInteger side = Json.strictInt(reported.get(axis));
+            if (side.compareTo(tight.get(axis)) < 0 || side.compareTo(spec.inner().get(axis)) > 0
+                    || Exact.mod(side.subtract(machine.minimum().get(axis)), machine.increment().get(axis)).signum() != 0) {
+                return false;
+            }
+        }
+        Object used = Json.get(packed, "used_volume_ticks3");
+        if (!(used instanceof String digits) || digits.isEmpty() || !digits.codePoints().allMatch(Character::isDigit)) {
+            return false;
+        }
+        BigInteger volume = tight.get(0).multiply(tight.get(1)).multiply(tight.get(2));
+        BigInteger scaled = ratioPpm(spec.voidFillReserveRatio());
+        BigInteger reserved = Exact.floorDiv(volume, SCORE_SCALE).multiply(scaled)
+                .add(Exact.floorDiv(Exact.mod(volume, SCORE_SCALE).multiply(scaled), SCORE_SCALE));
+        return new BigInteger(digits).compareTo(volume.subtract(reserved)) > 0;
     }
 
     /** {@code ceil(rate * 2(LW + LH + WH) / 1 m^2)}. */
@@ -251,6 +323,9 @@ final class ContainerCheck {
         checkPairs(entries, packedId, issues);
         Stacking.Graph graph = Stacking.supportGraph(entries);
         Stacking.checkSupportAndLoad(entries, graph, globalSupport, issues);
+        if (spec.deck() != null) {
+            Stacking.checkDeckSupport(entries, spec.deck(), globalSupport, issues);
+        }
         List<BigInteger> loads = Stacking.propagateLoad(entries, graph);
         Stacking.checkStackTopLoad(entries, loads, issues);
         if (spec.maxStackDensity() != null) {

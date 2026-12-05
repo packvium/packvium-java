@@ -7,7 +7,9 @@ import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.FlatBag;
 import com.packvium.domain.Item;
 import com.packvium.domain.MadeToMeasure;
+import com.packvium.domain.OverhangLimit;
 import com.packvium.domain.RateTable;
+import com.packvium.domain.ShapeType;
 import com.packvium.domain.Sides;
 import com.packvium.serialization.InvalidRequestException;
 import com.packvium.validation.FixedPlacementException;
@@ -16,14 +18,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The request schema's rules, applied to a request built from objects.
  *
  * <p>{@link RequestRules} walks a JSON request; {@link com.packvium.Packer#pack} takes objects,
  * whose own constructors already refuse most of the same values but cannot know where in a request
- * they will sit. This walks the objects in the JSON rules' order -- configuration, items, item ids,
- * containers, container ids, fixed placements -- with the same primitives, so a value the JSON path
+ * they will sit. This walks the objects in the JSON rules' order -- currency, configuration, items,
+ * item ids, containers, container ids, fixed placements -- with the same primitives, so a value the JSON path
  * refuses is refused here with the same reason and the same RFC 6901 field. Only rules
  * {@link RequestRules} also applies are checked, so on the JSON path, which runs those first, this
  * never refuses anything.
@@ -39,20 +43,43 @@ public final class RequestObjects {
 
     /** Refuse the request with its first violation, or return. */
     public static void check(List<Item> items, List<Container> containers, PackingConfig config,
-            List<FixedPlacement> fixedPlacements) {
+            List<FixedPlacement> fixedPlacements, String currency) {
+        if (currency != null) {
+            RequestRules.currencyCode(currency, "/currency");
+        }
         configuration(config);
         for (int index = 0; index < items.size(); index++) {
             item(items.get(index), "/items/" + index);
         }
         RequestRules.requireUniqueIds(items.stream().map(Item::id).toList(), "items");
         for (int index = 0; index < containers.size(); index++) {
-            container(containers.get(index), "/containers/" + index);
+            container(containers.get(index), "/containers/" + index, currency);
         }
         RequestRules.requireUniqueIds(containers.stream().map(Container::id).toList(), "containers");
+        routesBesidePallets(items, containers);
         RequestRules.totalWeightTicks(items.stream().map(item -> new long[] {item.weight().ticks(), item.quantity()}).toList(),
                 containers.stream().map(container -> container.tareWeight().ticks()).toList());
+        Set<String> hullTypes = items.stream().filter(item -> item.shapeType() == ShapeType.CONVEX_HULL)
+                .map(Item::id).collect(Collectors.toUnmodifiableSet());
         for (int index = 0; index < fixedPlacements.size(); index++) {
-            fixedPlacement(fixedPlacements.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index);
+            fixedPlacement(fixedPlacements.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index,
+                    hullTypes);
+        }
+    }
+
+    /**
+     * A routed item beside a pallet that allows overhang: the JSON path refuses it as
+     * {@code container.pallet_overhang_limit+item.stop_index}, this one at the first routed item.
+     */
+    private static void routesBesidePallets(List<Item> items, List<Container> containers) {
+        if (containers.stream().noneMatch(container -> container.palletOverhangLimit().isPresent())) {
+            return;
+        }
+        for (int index = 0; index < items.size(); index++) {
+            if (items.get(index).stopIndex().isPresent()) {
+                throw new InvalidRequestException("not_allowed", "/items/" + index + "/stop_index",
+                        "cannot be combined with pallet_overhang_limit");
+            }
         }
     }
 
@@ -109,7 +136,7 @@ public final class RequestObjects {
         }
     }
 
-    private static void container(Container container, String where) {
+    private static void container(Container container, String where, String currency) {
         optionalInteger(container.quantity(), where + "/quantity", 1);
         RequestRules.boxTicks(sides(Sides.of(container.innerDimensions())), where + "/inner_dimensions");
         if (container.outerDimensions().isPresent()) {
@@ -122,7 +149,7 @@ public final class RequestObjects {
             RequestRules.integer(container.tagLimits().get(tag), RequestRules.pointer(where + "/tag_limits", tag), 1);
         }
         if (container.rateTable().isPresent()) {
-            rateTable(container.rateTable().get(), where + "/rate_table");
+            rateTable(container.rateTable().get(), where + "/rate_table", currency);
         }
         if (container.deformableBoundary().isPresent()) {
             flatBag(container, where);
@@ -130,9 +157,17 @@ public final class RequestObjects {
         if (container.madeToMeasure().isPresent()) {
             madeToMeasure(container, container.madeToMeasure().get(), where);
         }
+        if (container.palletOverhangLimit().isPresent()) {
+            OverhangLimit limit = container.palletOverhangLimit().get();
+            String field = where + "/pallet_overhang_limit";
+            RequestRules.lengthTicks(limit.length().ticks(), field + "/length");
+            RequestRules.lengthTicks(limit.width().ticks(), field + "/width");
+            RequestRules.palletFrame(sides(Sides.of(container.innerDimensions())), limit.length().ticks(),
+                    limit.width().ticks(), field);
+        }
     }
 
-    private static void rateTable(RateTable table, String where) {
+    private static void rateTable(RateTable table, String where, String currency) {
         for (int index = 0; index < table.weightBracketsG().size(); index++) {
             RequestRules.integer(table.weightBracketsG().get(index), where + "/weight_brackets_g/" + index, 1);
         }
@@ -141,6 +176,9 @@ public final class RequestObjects {
         }
         RequestRules.integer(table.minimumChargeMinor(), where + "/minimum_charge_minor", 0);
         RequestRules.integer(table.fuelSurchargePermille(), where + "/fuel_surcharge_permille", 0);
+        if (table.currency().isPresent()) {
+            RequestRules.rateTableCurrency(table.currency().get(), where + "/currency", currency);
+        }
     }
 
     /**
@@ -159,6 +197,7 @@ public final class RequestObjects {
         fields.put("outer_dimensions", container.outerDimensions().orElse(null));
         fields.put("void_fill_reserve_ratio", container.voidFillReserveRatio());
         fields.put("made_to_measure", container.madeToMeasure().orElse(null));
+        fields.put("pallet_overhang_limit", container.palletOverhangLimit().orElse(null));
         for (String name : RequestRules.BAG_EXCLUSIONS) {
             if (RequestRules.setBesideABag(name, fields.get(name))) {
                 throw new InvalidRequestException("not_allowed", where + "/" + name,
@@ -190,7 +229,7 @@ public final class RequestObjects {
      * whether the set can hold is {@link com.packvium.algorithm.FixedPlacementAdmission}'s to say.
      * A {@link com.packvium.domain.Point} already refuses a negative coordinate.
      */
-    private static void fixedPlacement(FixedPlacement placement, String where, String field) {
+    private static void fixedPlacement(FixedPlacement placement, String where, String field, Set<String> hullTypes) {
         Map<String, String> names = new LinkedHashMap<>();
         names.put("item_type", placement.itemId());
         names.put("container_type", placement.containerId());
@@ -200,8 +239,10 @@ public final class RequestObjects {
             }
         }
         if (placement.rotation() == null) {
-            throw malformed(where + ".orientation " + FixedPlacementShape.orientationRule(), field + "/orientation");
+            throw malformed(where + ".orientation " + FixedPlacementShape.orientationRule(false), field + "/orientation");
         }
+        FixedPlacementShape.requireOrientation(placement.rotation().code(), hullTypes.contains(placement.itemId()),
+                where, field + "/orientation");
         Optional<Long> instance = JsonValue.integer(placement.containerInstance());
         if (instance.isEmpty() || instance.get() < 1) {
             throw malformed(where + ".container_instance counts from 1", field + "/container_instance");
@@ -209,6 +250,9 @@ public final class RequestObjects {
         if (placement.position() == null) {
             throw malformed(where + ".position is a point object", field + "/position");
         }
+        FixedPlacementShape.requirePlacementId(placement.placementId().orElse(null),
+                placement.containerId() + "#" + instance.get(), placement.position(), placement.itemId(),
+                placement.rotation().code(), where, field);
     }
 
     private static FixedPlacementException malformed(String detail, String field) {

@@ -2,6 +2,7 @@ package com.packvium.support;
 
 import com.packvium.domain.FlatBag;
 import com.packvium.domain.MadeToMeasure;
+import com.packvium.domain.Rotation;
 import com.packvium.domain.Sides;
 import com.packvium.serialization.InvalidRequestException;
 import com.packvium.support.MeasureReading.Kind;
@@ -18,7 +19,7 @@ import java.util.Set;
 /**
  * The request schema's rules, walked over the decoded JSON before any model is built.
  *
- * <p>The first violation wins, in the order every engine follows -- units, output, configuration,
+ * <p>The first violation wins, in the order every engine follows -- units, output, currency, configuration,
  * items, item ids, containers, container ids -- and is refused with the same reason, JSON Pointer and message the Python engine
  * raises. O(size of the request), plus
  * O(t log t) to walk an object of t tag limits in code-point order.
@@ -31,7 +32,6 @@ public final class RequestRules {
     /** The schema's closed vocabularies, each refused as {@code not_allowed} like the two above. */
     public static final List<String> SOLVERS = List.of("grid", "extreme_points", "homogeneous_blocks", "layer",
             "maximal_spaces", "exact_small");
-    public static final List<String> ROTATIONS = List.of("LWH", "LHW", "WLH", "WHL", "HLW", "HWL");
     /** The unit codes the schema names wherever it asks for a unit by itself: an output or a dimensional-weight unit. */
     public static final List<String> LENGTH_UNITS = List.of("mm", "cm", "m", "in", "ft");
     public static final List<String> WEIGHT_UNITS = List.of("mg", "g", "kg", "oz", "lb");
@@ -67,7 +67,10 @@ public final class RequestRules {
     public static final BigInteger MAX_VOLUME_TICKS3 = BigInteger.TEN.pow(30);
     /** Container fields a flat bag refuses, in reporting order. */
     static final List<String> BAG_EXCLUSIONS = List.of("obstacles", "axles", "access_directions",
-            "max_stack_density", "outer_dimensions", "void_fill_reserve_ratio", "made_to_measure");
+            "max_stack_density", "outer_dimensions", "void_fill_reserve_ratio", "made_to_measure",
+            "pallet_overhang_limit");
+    /** The two axes {@code pallet_overhang_limit} requires, in the order they are checked. */
+    private static final List<String> PALLET_OVERHANG_FIELDS = List.of("length", "width");
     /** Every key the request schema's {@code made_to_measure} declares; it sets {@code additionalProperties: false}. */
     private static final Set<String> MADE_TO_MEASURE_FIELDS = Set.of("cost_per_square_metre_minor", "increment",
             "minimum", "outer_allowance", "tare_per_square_metre");
@@ -80,6 +83,10 @@ public final class RequestRules {
         Map<?, ?> request = objectAt(data, "");
         String unit = units(request.get("units"));
         output(request.get("output"));
+        Object currency = request.get("currency");
+        if (currency != null) {
+            currencyCode(currency, "/currency");
+        }
         configuration(request.get("configuration"), unit);
         List<?> items = requiredList(request, "items", "");
         for (int index = 0; index < items.size(); index++) {
@@ -88,7 +95,7 @@ public final class RequestRules {
         requireUniqueIds(identifiers(items), "items");
         List<?> containers = requiredList(request, "containers", "");
         for (int index = 0; index < containers.size(); index++) {
-            container(containers.get(index), "/containers/" + index, unit);
+            container(containers.get(index), "/containers/" + index, unit, (String) currency);
         }
         requireUniqueIds(identifiers(containers), "containers");
         totalWeight(items, containers, unit);
@@ -109,7 +116,10 @@ public final class RequestRules {
         if (raw == null) {
             return "mm";
         }
-        Object length = objectAt(raw, "/units").get("length");
+        Map<?, ?> units = objectAt(raw, "/units");
+        // {"length": "cm", "weight": "kg"} once read every bare weight as grams; refuse the key.
+        knownFields(units, "/units", List.of("length"));
+        Object length = units.get("length");
         if (length == null) {
             return "mm";
         }
@@ -182,12 +192,76 @@ public final class RequestRules {
                 stackingGroupName(names.get(index), where + "/accepts_stacking_groups/" + index);
             }
         }
-        optionalEachOneOf(item, "allowed_rotations", where, ROTATIONS);
+        Object listed = item.get("allowed_rotations");
+        if (listed != null) {
+            allowedRotations(listed, where + "/allowed_rotations", "convex_hull".equals(item.get("shape_type")));
+        }
         optionalOneOf(item, "ground_contact_rule", where, GROUND_CONTACT_RULES);
         optionalOneOf(item, "shape_type", where, SHAPE_TYPES);
         for (String name : ITEM_BOOLEANS) {
             optionalBoolean(item, name, where);
         }
+        if (listed != null && !keepsARotation((List<?>) listed, Boolean.TRUE.equals(item.get("keep_upright")))) {
+            throw refuse("invalid_value", where + "/allowed_rotations", "must allow at least one rotation after keep_upright");
+        }
+    }
+
+    /**
+     * Each code from the item's vocabulary: all 24 for a hull, the six legacy codes otherwise. The
+     * shape is read as written, so a shape no engine knows is not a hull. O(len(raw)).
+     */
+    private static void allowedRotations(Object raw, String where, boolean hull) {
+        List<?> codes = listAt(raw, where);
+        for (int index = 0; index < codes.size(); index++) {
+            refuseOrientation(codes.get(index), hull, where + "/" + index, "");
+        }
+    }
+
+    /** Whether some listed (admitted) code survives keep_upright; an empty list keeps none. */
+    private static boolean keepsARotation(List<?> listed, boolean keepUpright) {
+        for (Object code : listed) {
+            if (!keepUpright || Rotation.fromCode(code).isUpright()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Refuse {@code value} at {@code field} when it cannot orient an item of this shape
+     * ({@link Rotation#refusalReason}). {@code subject} names the value inside the detail, the way
+     * a fixed placement or a revision event words its own refusals; empty for none. Shared by
+     * every field that names a requested item's orientation. O(1).
+     */
+    public static void refuseOrientation(Object value, boolean hull, String field, String subject) {
+        InvalidRequestException refusal = orientationRefusal(value, hull, field, subject, InvalidRequestException::new);
+        if (refusal != null) {
+            throw refusal;
+        }
+    }
+
+    /**
+     * The refusal {@link #refuseOrientation} raises, built by {@code error}, or null when the value
+     * is admitted: callers with their own exception type pass its constructor.
+     */
+    public static <E extends RuntimeException> E orientationRefusal(Object value, boolean hull, String field,
+            String subject, Refusal<E> error) {
+        String reason = Rotation.refusalReason(value, hull);
+        if (reason == null) {
+            return null;
+        }
+        if (reason.equals("invalid_value")) {
+            String rule = Rotation.SIGNED_CODE_NEEDS_A_HULL;
+            return error.of(reason, field, subject.isEmpty() ? rule : subject + ": " + rule);
+        }
+        String rule = "must be one of " + CanonicalJson.spelling(Rotation.vocabulary(hull));
+        return error.of(reason, field, subject.isEmpty() ? rule : subject + " " + rule);
+    }
+
+    /** Builds a refusal from its reason, field and detail. */
+    @FunctionalInterface
+    public interface Refusal<E extends RuntimeException> {
+        E of(String reason, String field, String detail);
     }
 
     /** Only JSON {@code true}/{@code false}: a truthiness reading would pack {@code "no"} as yes. O(1). */
@@ -222,7 +296,7 @@ public final class RequestRules {
         }
     }
 
-    private static void container(Object raw, String where, String unit) {
+    private static void container(Object raw, String where, String unit, String currency) {
         Map<?, ?> container = objectAt(raw, where);
         requiredString(container, "id", where);
         optionalInteger(container, "quantity", where, 1);
@@ -247,7 +321,7 @@ public final class RequestRules {
         }
         Object rateTable = container.get("rate_table");
         if (rateTable != null) {
-            rateTable(rateTable, where + "/rate_table");
+            rateTable(rateTable, where + "/rate_table", currency);
         }
         Object obstacles = container.get("obstacles");
         if (obstacles != null) {
@@ -255,24 +329,73 @@ public final class RequestRules {
         }
         Object boundary = container.get("deformable_boundary");
         if (boundary != null) {
-            deformableBoundary(container, boundary, where);
+            deformableBoundary(container, boundary, where, unit);
         }
         Object machine = container.get("made_to_measure");
         if (machine != null) {
             madeToMeasure(container, machine, where, unit);
         }
+        Object overhang = container.get("pallet_overhang_limit");
+        if (overhang != null) {
+            palletOverhangLimit(container, overhang, where + "/pallet_overhang_limit", unit);
+        }
     }
 
-    /**: the bag's own shape, then every container field a flat bag refuses, in order. */
-    private static void deformableBoundary(Map<?, ?> container, Object raw, String where) {
+    /**
+     * Both axes, each a non-negative length, and a solving frame inside the admission ceiling.
+     * O(1).
+     */
+    private static void palletOverhangLimit(Map<?, ?> container, Object raw, String field, String unit) {
+        Map<?, ?> limit = objectAt(raw, field);
+        knownFields(limit, field, PALLET_OVERHANG_FIELDS);
+        for (String axis : PALLET_OVERHANG_FIELDS) {
+            measure(required(limit, axis, field), field + "/" + axis, Kind.LENGTH, unit);
+        }
+        palletFrame(sideTicks(container.get("inner_dimensions"), unit),
+                MeasureReading.ticks(limit.get("length"), Kind.LENGTH, unit),
+                MeasureReading.ticks(limit.get("width"), Kind.LENGTH, unit), field);
+    }
+
+    /**
+     * The widened frame a pallet is packed in, held to the same ceiling as any box. Each overhang
+     * is at most 2^53 - 1 ticks, so the doubled sum fits a {@code long}. Shared with the object
+     * path.
+     */
+    public static void palletFrame(long[] inner, long overhangLength, long overhangWidth, String field) {
+        boxTicks(new long[] {inner[0] + 2 * overhangLength, inner[1] + 2 * overhangWidth, inner[2]}, field);
+    }
+
+    /**
+     * The bag's own shape top to bottom -- kind, unknown keys, the gusset -- then every container
+     * field a bag refuses, in order.
+     */
+    private static void deformableBoundary(Map<?, ?> container, Object raw, String where, String unit) {
         String field = where + "/deformable_boundary";
         Map<?, ?> boundary = objectAt(raw, field);
-        oneOf(required(boundary, "kind", field), field + "/kind", FlatBag.KINDS);
-        knownFields(boundary, field, List.of("kind"));
+        Object kind = required(boundary, "kind", field);
+        oneOf(kind, field + "/kind", FlatBag.KINDS);
+        boolean gusseted = FlatBag.GUSSETED_BAG.equals(kind);
+        knownFields(boundary, field, gusseted ? List.of("kind", "side_gusset_depth") : List.of("kind"));
+        if (gusseted) {
+            sideGussetDepth(container, required(boundary, "side_gusset_depth", field), field + "/side_gusset_depth",
+                    unit);
+        }
         for (String name : BAG_EXCLUSIONS) {
             if (setBesideABag(name, container.get(name))) {
                 throw refuse("not_allowed", where + "/" + name, "cannot be combined with deformable_boundary");
             }
+        }
+    }
+
+    /** A length, positive once read in ticks, and no deeper than the bag's inner width. O(1). */
+    private static void sideGussetDepth(Map<?, ?> container, Object value, String field, String unit) {
+        measure(value, field, Kind.LENGTH, unit);
+        long depth = MeasureReading.ticks(value, Kind.LENGTH, unit);
+        if (depth == 0) {
+            throw refuse("invalid_value", field, "must be positive");
+        }
+        if (depth > sideTicks(container.get("inner_dimensions"), unit)[1]) {
+            throw refuse("invalid_value", field, "exceeds inner_dimensions width");
         }
     }
 
@@ -465,7 +588,7 @@ public final class RequestRules {
         }
     }
 
-    private static void rateTable(Object raw, String where) {
+    private static void rateTable(Object raw, String where, String currency) {
         Map<?, ?> table = objectAt(raw, where);
         for (Map.Entry<String, Long> rule : List.of(Map.entry("weight_brackets_g", 1L), Map.entry("prices_minor", 0L))) {
             Object values = table.get(rule.getKey());
@@ -479,6 +602,37 @@ public final class RequestRules {
         }
         optionalInteger(table, "minimum_charge_minor", where, 0);
         optionalInteger(table, "fuel_surcharge_permille", where, 0);
+        Object declared = table.get("currency");
+        if (declared != null) {
+            rateTableCurrency(declared, where + "/currency", currency);
+        }
+    }
+
+    /**
+     * An ISO 4217 shape, three ASCII capitals, with no code list: the engines never convert, so a
+     * code they do not know is still one they can echo. O(1).
+     */
+    public static void currencyCode(Object value, String field) {
+        if (!(value instanceof String code)) {
+            throw refuse("wrong_type", field, "must be a string");
+        }
+        if (code.length() != 3 || code.chars().anyMatch(letter -> letter < 'A' || letter > 'Z')) {
+            throw refuse("invalid_value", field, "must be three capital letters (ISO 4217)");
+        }
+    }
+
+    /**
+     * A rate table prices in the request's currency or says nothing: a table in another one would
+     * be ranked as though its minor units were the request's. Shared with the object path. O(1).
+     */
+    public static void rateTableCurrency(Object value, String field, String currency) {
+        currencyCode(value, field);
+        if (currency == null) {
+            throw refuse("missing_field", "/currency", "is required when a rate_table declares a currency");
+        }
+        if (!value.equals(currency)) {
+            throw refuse("not_allowed", field, "must equal the request currency " + CanonicalJson.spelling(currency));
+        }
     }
 
     private static void obstacles(Object raw, String where, String unit, long[] inner) {

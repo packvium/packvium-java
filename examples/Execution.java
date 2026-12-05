@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Execution.java
+ *     java -cp target/packvium-1.10.0.jar examples/Execution.java
  * </pre>
  *
  * <p>{@code pack()} answers where every box goes. That answer is not yet a work order: it does
@@ -147,9 +147,11 @@ public final class Execution {
         List<PlacementLock> locks = Locks.locksFromPlan(plan, 0, List.of("printer"));
         PlacementLock lock = locks.get(0);
         System.out.printf("  locked: %s %s at %s\n", lock.itemType(), lock.orientation(), tuple(lock.positionTicks()));
+        System.out.printf("  by id:  %s\n", lock.placementId().orElseThrow());
         System.out.print("  The lock is read out of the plan's own placement reference. That is the only\n");
         System.out.print("  reason the two can be trusted to mean the same box: there is no second address\n");
-        System.out.print("  format to drift.\n");
+        System.out.print("  format to drift. It is checked by `placement_id` alone, so a re-solve that opens\n");
+        System.out.print("  the same containers in another order still finds it.\n");
         System.out.print("\n");
 
         LockedResolve resolved = Locks.resolveWithLocks(request, locks);

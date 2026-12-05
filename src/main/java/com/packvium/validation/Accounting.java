@@ -162,7 +162,7 @@ final class Accounting {
             }
         }
         return !container.flatBag() || (size.get(0).add(size.get(2)).compareTo(container.inner().get(0)) <= 0
-                && size.get(1).add(size.get(2)).compareTo(container.inner().get(1)) <= 0);
+                && size.get(1).add(size.get(2)).compareTo(container.girthWidth()) <= 0);
     }
 
     /**
@@ -225,7 +225,7 @@ final class Accounting {
 
     private static void checkProvenReason(Object unpacked, Object reason, ItemSpec spec, Context context, String itemId,
             List<ResultIssue> issues) {
-        List<String> every = Geometry.ORIENTATIONS;
+        List<String> every = Geometry.BOX_ROTATIONS;
         if (Json.isText(reason, "no_compatible_container_dimensions")) {
             if (fitsSome(spec, context, spec.allowedRotations())) {
                 issues.add(new ResultIssue("invalid_proven_reason", itemId + ": at least one allowed orientation fits a container"));

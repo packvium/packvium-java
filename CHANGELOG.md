@@ -4,6 +4,71 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0]
+
+Corresponds to Packvium 1.10.0. Python, PHP, Java, .NET and Go return identical results at the
+same version; Rust and JavaScript return a valid answer at or above the objective floor. Pallets
+may carry an overhanging load, made-to-measure boxes keep a void-fill reserve and survive
+replanning, nested packing carries a beam across levels, and three more objectives state a
+certified bound. The request gains `currency`, gusseted bags and signed rotations for convex
+hulls, and every placement gains `placement_id`. Every earlier answer keeps its placements and
+score; a few now report `optimal` / `proven_optimal` where 1.9.0 said `feasible` / `not_proven`,
+because their new bound proves them. Check the behaviour changes under *Changed*.
+
+### Added
+
+- **`palletOverhangLimit` (`container.pallet_overhang_limit`).** A load may pass the deck, the
+  container's inner dimensions, by the stated length at each end and width at each side. Only
+  the deck bears weight: a box on the floor rests on its overlap with the deck, which
+  `minimumSupportRatio` and the centre-of-gravity rule judge. A load the deck holds is never
+  overhung. The packed pallet reports `achieved_dimensions` and is billed and handed up at the
+  larger of its declared footprint and that size. `ResultValidator` checks the deck support and
+  the achieved footprint.
+- **Made-to-measure boxes keep a void-fill reserve,** cut larger when the tight cut would break
+  it. A plan revision that locks into a box the approved plan already cut offers that box as a
+  stock container `<type>@<revision>#<n>` at its recorded size, price and tare
+  (`PlanRevision.stockCutBoxes`), and `verifyChain` reports `artifact_required` when such a
+  revision is checked without its artifact.
+- **`new NestedPacker(levelBeamWidth)`** keeps the K best chains from one level to the next;
+  K = 1, the default, is the greedy chain answer for answer.
+- **Certified bounds for `maximum_value`, `open_dimension_height` and `maximum_volume`.** Each
+  states `optimality.lower_bound` and the gap, with its own key in its own score position, and
+  `ResultValidator` recomputes it. A bound past 2^53 - 1 is withheld.
+- **`currency`:** an optional ISO 4217 code on the request and on each `rate_table`, echoed on
+  the result and every alternative and never scored. `ResultValidator` reports
+  `currency_mismatch` for a result in another currency.
+- **Gusseted bags:** `deformableBoundary("gusseted_bag")` with `sideGussetDepth` G admits a load
+  whose width plus thickness is at most the flat width plus G.
+- **`placement_id` on every placement:** the RFC 8785 canonical JSON of
+  `[container id, x, y, z, item_type, orientation]`, derived alike in every engine
+  (`PlacementId.of`). Fixed placements, revision events, execution plans and operator locks may
+  quote it; `ResultValidator` recomputes it.
+- **The 24 proper rotations for convex hulls:** signed codes such as `-L-W+H` in
+  `allowedRotations`, results, fixed placements and revision events. The default stays the six
+  legacy codes.
+
+### Changed
+
+- **`units` refuses every key but `length`.** `{"length": "cm", "weight": "kg"}` used to read
+  bare weights as grams; it is now `invalid_request` / `not_allowed` at `/units/weight`.
+- **A result without `placement_id` no longer validates.** Every placement must carry it, so
+  `ResultValidator` reports `placement_id_mismatch` on a result an engine before 1.10.0
+  produced. Pack it again, or validate it with the 1.9.0 validator.
+- **Operator locks resolve by `placement_id`.** A lock read from a plan carries the placement's
+  id and is checked by it, no longer by `container_index`, the container's position in a
+  result's emitted order, which the contract does not fix.
+- **Artifact exports refuse an integer past 2^53 - 1** with `number_out_of_range` instead of
+  writing its exact decimal, which an engine that parsed the artifact in JavaScript cannot
+  reproduce.
+- **New refusals.** `invalid_request` for: a `rate_table` currency other than the request's, or
+  one stated when the request states none; a signed rotation on an item that is not a convex
+  hull; an `allowed_rotations` list that `keep_upright` leaves empty, at
+  `/items/N/allowed_rotations`; a `side_gusset_depth` without a gusseted bag; and a pallet
+  overhang beside a flat bag. `invalid_fixed_placement` for a fixed placement whose
+  `placement_id` names another placement. `unsupported_feature` for a pallet overhang beside access directions, axles, obstacles, a
+  void-fill reserve, a made-to-measure cut or any `stop_index`. A nested beam width below 1 is
+  an `IllegalArgumentException`.
+
 ## [1.9.0]
 
 Corresponds to Packvium 1.9.0. Python, PHP, Java, .NET and Go return identical results at the

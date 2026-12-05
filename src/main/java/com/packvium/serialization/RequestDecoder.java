@@ -14,6 +14,7 @@ import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.Item;
 import com.packvium.domain.MadeToMeasure;
 import com.packvium.domain.Obstacle;
+import com.packvium.domain.OverhangLimit;
 import com.packvium.domain.Point;
 import com.packvium.domain.RateTable;
 import com.packvium.domain.Rotation;
@@ -96,12 +97,14 @@ public final class RequestDecoder {
             containers.add(container(new Fields(entry, "container"), unit));
         }
         List<FixedPlacement> fixed = new ArrayList<>();
-        for (Map<?, ?> entry : FixedPlacementShape.requireEntries(request.raw("fixed_placements"), unit)) {
+        for (Map<?, ?> entry : FixedPlacementShape.requireEntries(request.raw("fixed_placements"), unit,
+                FixedPlacementShape.hullItemTypes(request.raw("items")))) {
             fixed.add(fixedPlacement(new Fields(entry, "fixed_placement"), unit));
         }
         Fields output = request.child("output");
         return new DecodedRequest(config, items, containers, fixed, output.text("length_unit", outputLengthUnit(unit)),
-                output.text("weight_unit", WEIGHT_UNIT), references, policy);
+                output.text("weight_unit", WEIGHT_UNIT), references, policy,
+                Optional.ofNullable((String) request.raw("currency")));
     }
 
     /**
@@ -146,7 +149,8 @@ public final class RequestDecoder {
                 ? JsonValue.integer(entry.raw("container_instance")).orElseThrow()
                 : 1;
         return new FixedPlacement(entry.text("item_type", ""), entry.text("container_type", ""), origin,
-                rotation(entry.text("orientation", "")), instance);
+                rotation(entry.text("orientation", "")), instance,
+                Optional.ofNullable((String) entry.raw("placement_id")));
     }
 
     /**
@@ -247,10 +251,9 @@ public final class RequestDecoder {
     }
 
     private static Rotation rotation(String name) {
-        for (Rotation rotation : Rotation.values()) {
-            if (rotation.name().equals(name)) {
-                return rotation;
-            }
+        Rotation rotation = Rotation.fromCode(name);
+        if (rotation != null) {
+            return rotation;
         }
         throw new IllegalArgumentException("\"" + name + "\" is not a valid backing value for enum Rotation");
     }
@@ -295,7 +298,19 @@ public final class RequestDecoder {
                         ? container.child("deformable_boundary").text("kind", "") : null)
                 .madeToMeasure(container.has("made_to_measure")
                         ? madeToMeasure(container.child("made_to_measure"), unit) : null)
+                .palletOverhangLimit(container.has("pallet_overhang_limit")
+                        ? overhangLimit(container.child("pallet_overhang_limit"), unit) : null)
+                .sideGussetDepth(sideGussetDepth(container.child("deformable_boundary"), unit))
                 .build();
+    }
+
+    private static OverhangLimit overhangLimit(Fields limit, String unit) {
+        return new OverhangLimit(Length.parse(limit.raw("length"), unit), Length.parse(limit.raw("width"), unit));
+    }
+
+    /** A gusseted bag's side gusset depth, or null when the boundary states none. */
+    private static Length sideGussetDepth(Fields boundary, String unit) {
+        return boundary.has("side_gusset_depth") ? Length.parse(boundary.raw("side_gusset_depth"), unit) : null;
     }
 
     private static MadeToMeasure madeToMeasure(Fields machine, String unit) {
@@ -378,7 +393,8 @@ public final class RequestDecoder {
             }
         }
         return new RateTable(integers(table.list("weight_brackets_g")), integers(table.list("prices_minor")),
-                table.integer("minimum_charge_minor", 0), table.integer("fuel_surcharge_permille", 0));
+                table.integer("minimum_charge_minor", 0), table.integer("fuel_surcharge_permille", 0),
+                Optional.ofNullable((String) table.raw("currency")));
     }
 
     private static List<Long> integers(List<?> raw) {

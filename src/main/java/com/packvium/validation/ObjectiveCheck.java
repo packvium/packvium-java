@@ -83,8 +83,7 @@ final class ObjectiveCheck {
             achievedHeight = achievedHeight.add(top);
             if (billed && billing.divisor() != null) {
                 BigInteger gross = Json.pyInt(Json.get(Json.get(packed, "gross_weight", Map.of()), "ticks", 0L), "gross_weight");
-                List<BigInteger> size = spec.flatBag() ? ContainerCheck.achievedExtent(packed, context.clearance())
-                        : spec.outer() != null ? spec.outer() : spec.inner();
+                List<BigInteger> size = ContainerCheck.billedSize(packed, spec, context.clearance());
                 BigInteger dimensional = dimensionalWeight(size, Json.integer(billing.divisor(), "dimensional_weight_divisor"),
                         Json.text(billing.lengthUnit(), "dimensional_weight_length_unit"),
                         Json.text(billing.weightUnit(), "dimensional_weight_weight_unit"));

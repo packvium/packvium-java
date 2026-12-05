@@ -2,6 +2,7 @@ package com.packvium.domain;
 
 import com.packvium.support.ObjectRefusal;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -17,7 +18,13 @@ public record RateTable(
         List<Long> weightBracketsG,
         List<Long> pricesMinor,
         long minimumChargeMinor,
-        long fuelSurchargePermille) {
+        long fuelSurchargePermille,
+        Optional<String> currency) {
+    /**
+     * {@code currency}: the ISO 4217 code the prices are in, or empty for the request's own.
+     * Checked where the table sits in a request, against the request's currency, by
+     * {@code Packer.pack}.
+     */
     public RateTable {
         weightBracketsG = List.copyOf(weightBracketsG);
         pricesMinor = List.copyOf(pricesMinor);
@@ -40,6 +47,12 @@ public record RateTable(
         if (fuelSurchargePermille < 0) {
             throw new ObjectRefusal("below_minimum", "rate_table fuel_surcharge_permille cannot be negative");
         }
+    }
+
+    /** A rate card in the request's own currency. */
+    public RateTable(List<Long> weightBracketsG, List<Long> pricesMinor, long minimumChargeMinor,
+            long fuelSurchargePermille) {
+        this(weightBracketsG, pricesMinor, minimumChargeMinor, fuelSurchargePermille, Optional.empty());
     }
 
     /** A rate card with no minimum charge and no fuel surcharge. */

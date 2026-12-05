@@ -1,6 +1,7 @@
 package com.packvium.artifacts;
 
 import com.packvium.serialization.JsonReader;
+import com.packvium.support.CanonicalJson;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -299,10 +300,10 @@ public final class ArtifactExports {
      * engine and be refused in another.
      */
     private static String ordinal(Object index) {
-        if (!(index instanceof Long number)) {
+        if (!(index instanceof Long) && !(index instanceof BigInteger)) {
             throw new OperationalArtifactException("invalid_value", "container index " + index + " is not an integer");
         }
-        return Long.toString(Math.addExact(number, 1L));
+        return text(new BigInteger(index.toString()).add(BigInteger.ONE));
     }
 
     // ------------------------------------------------------------------------------- helpers
@@ -312,6 +313,8 @@ public final class ArtifactExports {
      * nothing. A boolean, a float, a list or an object has a different default spelling in each
      * language, so it is refused rather than printed four ways.
      */
+    private static final BigInteger MAX_EXACT = BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE);
+
     private static String text(Object value) {
         if (value == null) {
             return "";
@@ -320,6 +323,11 @@ public final class ArtifactExports {
             return text;
         }
         if (value instanceof Long || value instanceof BigInteger) {
+            // Beyond 2^53 - 1 JavaScript has already rounded the integer, so its decimal would differ.
+            if (new BigInteger(value.toString()).abs().compareTo(MAX_EXACT) > 0) {
+                throw new OperationalArtifactException("number_out_of_range",
+                        value + " is beyond what every engine holds exactly");
+            }
             return value.toString();
         }
         throw new OperationalArtifactException("invalid_value",

@@ -148,35 +148,20 @@ public final class HullShape {
     }
 
     /**
-     * Reorient a hull the way {@link Dimensions#rotated} reorients its box, never mirroring it.
+     * Reorient a hull by one of the 24 proper rotations, never mirroring it.
      *
-     * <p>Three of the six rotations are odd permutations of the coordinate axes; on a hull a
-     * bare permutation returns the item's mirror image, a shape the caller does not own. One
-     * axis therefore changes sign when the permutation is odd, which makes all six proper
-     * rotations. Vertices come back translated so the bounding box starts at the origin.
+     * <p>{@code v'[i] = s[i] * v[src[i]]} with the code's source axes and signs from
+     * {@link Rotation}. A bare permutation would hand back the item's mirror image for an odd
+     * permutation, a shape the caller does not own, which is why the legacy odd codes negate x
+     * and every signed code has determinant +1. Vertices come back translated so the bounding
+     * box starts at the origin.
      */
     public static List<Vertex> rotate(List<Vertex> vertices, Rotation rotation) {
-        int[] axes = switch (rotation) {
-            case LWH -> new int[] {0, 1, 2};
-            case LHW -> new int[] {0, 2, 1};
-            case WLH -> new int[] {1, 0, 2};
-            case WHL -> new int[] {1, 2, 0};
-            case HLW -> new int[] {2, 0, 1};
-            case HWL -> new int[] {2, 1, 0};
-        };
-        int inversions = 0;
-        for (int i = 0; i < 3; i++) {
-            for (int j = i + 1; j < 3; j++) {
-                if (axes[i] > axes[j]) {
-                    inversions++;
-                }
-            }
-        }
-        long sign = inversions % 2 == 1 ? -1 : 1;
         List<long[]> turned = new ArrayList<>(vertices.size());
         for (Vertex vertex : vertices) {
-            turned.add(new long[] {sign * vertex.component(axes[0]), vertex.component(axes[1]),
-                vertex.component(axes[2])});
+            turned.add(new long[] {rotation.sign(0) * vertex.component(rotation.sourceAxis(0)),
+                rotation.sign(1) * vertex.component(rotation.sourceAxis(1)),
+                rotation.sign(2) * vertex.component(rotation.sourceAxis(2))});
         }
         long[] low = {Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE};
         for (long[] vertex : turned) {

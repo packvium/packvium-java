@@ -4,6 +4,7 @@ import com.packvium.domain.PackedContainer;
 import com.packvium.domain.UnpackedItem;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** One ranked answer: its containers, what it left behind, and the facts about how it was found. */
 public record PackingResult(
@@ -17,8 +18,13 @@ public record PackingResult(
         ResultFact feasibility,
         ResultFact termination,
         ResultFact optimality,
-        String objective) {
+        String objective,
+        Optional<String> currency) {
 
+    /**
+     * {@code currency}: the request's ISO 4217 code, echoed only when the request declares one,
+     * by the answer and by every alternative alike; never priced, converted or ranked by.
+     */
     public PackingResult {
         containers = List.copyOf(containers);
         unpacked = List.copyOf(unpacked);
@@ -46,12 +52,19 @@ public record PackingResult(
         boolean complete = unpacked.isEmpty();
         return new PackingResult(status, containers, unpacked, algorithm, score, warnings, List.of(),
                 new ResultFact(feasibility(status, complete)), termination,
-                new ResultFact(optimality(status, complete), optimalityFields), objective);
+                new ResultFact(optimality(status, complete), optimalityFields), objective, Optional.empty());
     }
 
     public PackingResult withAlternatives(List<PackingResult> chosen) {
         return new PackingResult(status, containers, unpacked, algorithm, score, warnings, chosen, feasibility,
-                termination, optimality, objective);
+                termination, optimality, objective, currency);
+    }
+
+    /** This answer and every alternative, echoing {@code code}; empty echoes nothing. O(alternatives). */
+    public PackingResult withCurrency(Optional<String> code) {
+        List<PackingResult> echoing = alternatives.stream().map(alternative -> alternative.withCurrency(code)).toList();
+        return new PackingResult(status, containers, unpacked, algorithm, score, warnings, echoing, feasibility,
+                termination, optimality, objective, code);
     }
 
     public boolean complete() {

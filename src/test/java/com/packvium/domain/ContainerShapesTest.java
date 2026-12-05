@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.packvium.unit.Length;
 import com.packvium.unit.Weight;
 import java.math.BigInteger;
 import java.util.Collections;
@@ -69,9 +70,28 @@ class ContainerShapesTest {
     @Test
     void theGirthRuleAddsTheThicknessToBothFlatSides() {
         Dimensions mailer = Dimensions.ofTicks(300, 200, 50);
-        assertTrue(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(250, 150, 50)));
-        assertFalse(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(260, 150, 50)));
-        assertFalse(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(250, 160, 50)));
+        assertTrue(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(250, 150, 50), 0));
+        assertFalse(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(260, 150, 50), 0));
+        assertFalse(FlatBag.fitsAlone(mailer, Dimensions.ofTicks(250, 160, 50), 0));
+    }
+
+    @Test
+    void aSideGussetWidensOnlyTheWidthGirth() {
+        Dimensions pouch = Dimensions.ofTicks(300, 200, 50);
+        assertTrue(FlatBag.fitsAlone(pouch, Dimensions.ofTicks(250, 160, 50), 10));
+        assertFalse(FlatBag.fitsAlone(pouch, Dimensions.ofTicks(260, 150, 50), 10));
+    }
+
+    @Test
+    void aGussetedBagNeedsAPositiveGussetNoDeeperThanItIsWide() {
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+                () -> Container.builder("pouch", Dimensions.ofTicks(300, 200, 50)).deformableBoundary("gusseted_bag")
+                        .build());
+        assertEquals("a gusseted_bag requires side_gusset_depth", missing.getMessage());
+        IllegalArgumentException deep = assertThrows(IllegalArgumentException.class,
+                () -> Container.builder("pouch", Dimensions.ofTicks(300, 200, 50)).deformableBoundary("gusseted_bag")
+                        .sideGussetDepth(new Length(201)).build());
+        assertEquals("side_gusset_depth exceeds inner_dimensions width", deep.getMessage());
     }
 
     @Test

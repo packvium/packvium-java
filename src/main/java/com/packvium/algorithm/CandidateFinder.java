@@ -305,13 +305,14 @@ public final class CandidateFinder {
         }
 
         /**
-         * A flat bag also needs a + c <= L and b + c <= W over the running extents grown by the
-         * candidate: O(1), and the extents only grow, so no verdict flips.
+         * A flat bag also needs {@code a + c <= L} and {@code b + c <= W + G} over the running
+         * extents grown by the candidate (G is a gusseted bag's side gusset, 0 for a flat
+         * one): O(1), and the extents only grow, so no verdict flips.
          */
         private boolean bagAdmits(Dimensions inner, long x2, long y2, long z2) {
             long thickness = Math.max(z2, state.maxZ);
             return Math.max(x2, state.maxX) + thickness <= inner.length().ticks()
-                    && Math.max(y2, state.maxY) + thickness <= inner.width().ticks();
+                    && Math.max(y2, state.maxY) + thickness <= inner.width().ticks() + state.container.sideGussetTicks();
         }
 
         void visit(Point point, List<Form> forms) {

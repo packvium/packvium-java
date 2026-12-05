@@ -183,7 +183,7 @@ public final class Plan {
         List<Object> steps = new ArrayList<>(placements.size());
         if (loadingOrder == null) {
             for (Object placement : placements) {
-                steps.add(Map.of("placement", reference(containerIndex, map(placement, "placements[]"))));
+                steps.add(Map.of("placement", stepReference(containerIndex, map(placement, "placements[]"))));
             }
             return orderedSteps("unavailable", steps);
         }
@@ -194,11 +194,31 @@ public final class Plan {
         for (int step = 0; step < loadingOrder.size(); step++) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("sequence", (long) step + 1);
-            entry.put("placement", reference(containerIndex,
+            entry.put("placement", stepReference(containerIndex,
                     map(placements.get(loadingOrder.get(step)), "placements[]")));
             steps.add(Collections.unmodifiableMap(entry));
         }
         return orderedSteps("loading", steps);
+    }
+
+    /**
+     * {@link #placementReference} plus the result placement's {@code placement_id}, copied rather
+     * than derived, when the result carries one. A canonical projection (a golden) has no ids, so
+     * its plan keeps the bytes it always had. A lock set read from a plan takes the id from here.
+     */
+    private static Map<String, Object> stepReference(int containerIndex, Map<?, ?> placement) {
+        Map<String, Object> reference = reference(containerIndex, placement);
+        if (!placement.containsKey("placement_id")) {
+            return reference;
+        }
+        Object identifier = placement.get("placement_id");
+        if (!(identifier instanceof String text) || text.isEmpty()) {
+            throw new ExecutionPlanException("placement_id " + CanonicalJson.spelling(identifier)
+                    + " is not a non-empty string");
+        }
+        Map<String, Object> carried = new LinkedHashMap<>(reference);
+        carried.put("placement_id", text);
+        return Collections.unmodifiableMap(carried);
     }
 
     private static Map<String, Object> orderedSteps(String order, List<Object> steps) {

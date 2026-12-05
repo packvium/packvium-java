@@ -61,7 +61,7 @@
 4. One plan, every engine, the same bytes
 ==============================================================================
 
-  canonical form: 1935 bytes, first 68 of them
+  canonical form: 2254 bytes, first 68 of them
     {"alternatives":[{"facts":{"alternative_index":0,"first_difference":...
 
   Hand the same *result* to any Packvium engine, this one included, and it emits
@@ -79,9 +79,11 @@
 ==============================================================================
 
   locked: printer LWH at (0, 0, 0)
+  by id:  ["crate#1",0,0,0,"printer","LWH"]
   The lock is read out of the plan's own placement reference. That is the only
   reason the two can be trusted to mean the same box: there is no second address
-  format to drift.
+  format to drift. It is checked by `placement_id` alone, so a re-solve that opens
+  the same containers in another order still finds it.
 
   preserved: true
   the approved plan is untouched: true

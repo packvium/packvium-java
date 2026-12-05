@@ -13,6 +13,7 @@ import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.Item;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.PackingRequest;
+import com.packvium.domain.PalletOverhang;
 import com.packvium.domain.Placement;
 import com.packvium.extension.ExtensionRegistry;
 import com.packvium.objective.LandedCostSolutionScorer;
@@ -76,10 +77,27 @@ public final class Packer {
      * {@link com.packvium.support.ObjectRefusal}, a request error with the reason and no field.
      */
     public PackingResult pack(List<Item> items, List<Container> containers, List<FixedPlacement> fixedPlacements) {
+        return pack(items, containers, fixedPlacements, null);
+    }
+
+    /**
+     * As {@link #pack(List, List, List)}, declaring the request's ISO 4217 {@code currency}, or
+     * null for none: the result echoes it, and a rate table that names another is refused.
+     */
+    public PackingResult pack(List<Item> items, List<Container> containers, List<FixedPlacement> fixedPlacements,
+            String currency) {
         // The JSON path's rules, with the JSON path's reason and field: a request built from
         // objects is refused exactly where the same request as JSON would be.
-        RequestObjects.check(items, containers, config, fixedPlacements);
-        PackingRequest request = new PackingRequest(items, containers, fixedPlacements);
+        RequestObjects.check(items, containers, config, fixedPlacements, currency);
+        return packChecked(items, containers, fixedPlacements).withCurrency(Optional.ofNullable(currency));
+    }
+
+    private PackingResult packChecked(List<Item> items, List<Container> containers,
+            List<FixedPlacement> fixedPlacements) {
+        // A pallet with an overhang limit is packed as its widened frame from here on, so no
+        // solver, bound or validator needs to know the limit exists.
+        PackingRequest request = new PackingRequest(items,
+                containers.stream().map(PalletOverhang::solvingFrame).toList(), fixedPlacements);
         LandedCostSolutionScorer.requirePriceableObjective(config, request.containers());
         FixedLoad fixed = FixedPlacementAdmission.admit(request, config.minimumSupportRatio(), config.clearance(),
                 config.maxContainers());

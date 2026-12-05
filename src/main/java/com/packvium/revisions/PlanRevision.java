@@ -5,6 +5,7 @@ import com.packvium.support.CanonicalJson;
 import com.packvium.support.CanonicalJsonException;
 import com.packvium.support.FixedPlacementShape;
 import com.packvium.support.JsonValue;
+import com.packvium.support.RequestRules;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -43,7 +44,7 @@ public final class PlanRevision {
             "placement_locked", List.of("placement"),
             "placement_verified", List.of("placement"));
     private static final List<String> PLACEMENT_FIELDS = List.of("item_type", "container_type",
-            "container_instance", "position", "orientation");
+            "container_instance", "position", "orientation", "placement_id");
 
     private PlanRevision() {
     }
@@ -73,15 +74,16 @@ public final class PlanRevision {
             throw new PlanRevisionException("invalid_event", "a revision records at least one event");
         }
         long first = lastSequence(revision) + 1;
+        Set<String> hulls = hullTypes(revision.get("request"));
         List<Object> recorded = new ArrayList<>();
         for (int offset = 0; offset < list.size(); offset++) {
-            recorded.add(event(list.get(offset), first + offset));
+            recorded.add(event(list.get(offset), first + offset, hulls));
         }
-        Map<String, Object> request = applyAll(revision.get("request"), recorded);
+        long number = JsonValue.integer(revision.get("revision")).orElseThrow() + 1;
+        Map<String, Object> request = stocked(applyAll(revision.get("request"), recorded), artifact, number);
         Map<String, Object> approved = new LinkedHashMap<>();
         approved.put("artifact", digest(artifact));
         approved.put("replay", thaw(((Map<?, ?>) artifact.get("provenance")).get("replay")));
-        long number = JsonValue.integer(revision.get("revision")).orElseThrow() + 1;
         Map<String, Object> document = document(number, digest(revision), approved, recorded, request);
         canonicalJson(document);
         return frozen(document);
@@ -94,6 +96,24 @@ public final class PlanRevision {
      */
     public static Map<String, Object> applyEvents(Object request, Object events) {
         return frozen(applyAll(request, events));
+    }
+
+    /**
+     * {@code request} with every made-to-measure box that holds a fixed placement made a stock
+     * container. The box was cut for the approved plan, so a replan cannot recut it: instance
+     * {@code n} of made-to-measure type {@code T}, the {@code n}-th container of type {@code T} in
+     * the artifact in result order, becomes container {@code T@<revision>#<n>}, a copy of
+     * {@code T} without {@code made_to_measure}, quantity 1, at the cut inner and outer size,
+     * price and tare, each in ticks; it follows {@code T} in the container list. Its fixed
+     * placements move to its instance 1 and {@code T}'s own {@code quantity}, if stated, loses the
+     * boxes taken ({@code T} is dropped at zero). New boxes are still cut to measure. Pure;
+     * O(C + F + A) for containers, fixed placements and the artifact's containers.
+     */
+    public static Map<String, Object> stockCutBoxes(Object request, Object approvedArtifact, long revision) {
+        if (!(request instanceof Map<?, ?>)) {
+            throw new PlanRevisionException("invalid_revision", "a request is a JSON object");
+        }
+        return frozen(stocked(thaw(request), approvedArtifact, revision));
     }
 
     /**
@@ -133,12 +153,12 @@ public final class PlanRevision {
                         "parent " + plain(recordedParent) + ", expected " + plain(expectedParent)));
             }
             lastSequence = checkSequences(revision, position, lastSequence, issues);
-            if (parent != null) {
-                checkRequest(revision, parent, position, issues);
-            }
             Object artifact = approvedArtifacts == null || position >= approvedArtifacts.size()
                     ? null
                     : approvedArtifacts.get(position);
+            if (parent != null) {
+                checkRequest(revision, parent, artifact, position, issues);
+            }
             if (artifact != null && parent != null) {
                 checkArtifact(revision, parent, artifact, position, issues);
             }
@@ -229,8 +249,8 @@ public final class PlanRevision {
         return 0;
     }
 
-    private static Object event(Object raw, long sequence) {
-        Map<?, ?> event = requireShape(raw);
+    private static Object event(Object raw, long sequence, Set<String> hulls) {
+        Map<?, ?> event = requireShape(raw, hulls);
         Optional<Long> recorded = JsonValue.integer(event.get("sequence"));
         if (recorded.isEmpty() || recorded.get() != sequence) {
             throw new PlanRevisionException("invalid_event", "event sequence " + CanonicalJson.spelling(event.get("sequence"))
@@ -239,7 +259,12 @@ public final class PlanRevision {
         return thaw(event);
     }
 
-    private static Map<?, ?> requireShape(Object raw) {
+    /** The request's hull item types, which alone may be placed in a signed orientation. */
+    private static Set<String> hullTypes(Object request) {
+        return request instanceof Map<?, ?> object ? FixedPlacementShape.hullItemTypes(object.get("items")) : Set.of();
+    }
+
+    private static Map<?, ?> requireShape(Object raw, Set<String> hulls) {
         if (!(raw instanceof Map<?, ?> event)) {
             throw new PlanRevisionException("invalid_event", "an event is a JSON object");
         }
@@ -262,7 +287,7 @@ public final class PlanRevision {
         switch (type) {
             case "item_missing" -> validateItemMissing(event);
             case "container_substituted" -> validateContainerSubstituted(event);
-            default -> validatePlacement(event);
+            default -> validatePlacement(event, hulls);
         }
         return event;
     }
@@ -283,7 +308,7 @@ public final class PlanRevision {
         requireName(replacement.get("id"), "replacement.id");
     }
 
-    private static void validatePlacement(Map<?, ?> event) {
+    private static void validatePlacement(Map<?, ?> event, Set<String> hulls) {
         if (!(event.get("placement") instanceof Map<?, ?> placement)) {
             throw new PlanRevisionException("invalid_event", "a placement is a fixed-placement object");
         }
@@ -293,10 +318,11 @@ public final class PlanRevision {
         }
         requireName(placement.get("item_type"), "placement.item_type");
         requireName(placement.get("container_type"), "placement.container_type");
-        if (!(placement.get("orientation") instanceof String orientation)
-                || !FixedPlacementShape.ORIENTATIONS.contains(orientation)) {
-            throw new PlanRevisionException("invalid_event",
-                    "placement.orientation " + FixedPlacementShape.orientationRule());
+        PlanRevisionException refusal = RequestRules.orientationRefusal(placement.get("orientation"),
+                hulls.contains(placement.get("item_type")), "", "placement.orientation",
+                (reason, field, detail) -> new PlanRevisionException("invalid_event", detail));
+        if (refusal != null) {
+            throw refusal;
         }
         Optional<Long> instance = placement.containsKey("container_instance")
                 ? JsonValue.integer(placement.get("container_instance"))
@@ -307,6 +333,12 @@ public final class PlanRevision {
         Object position = placement.containsKey("position") ? placement.get("position") : Map.of();
         FixedPlacementShape.requirePoint(position, "placement.position", "",
                 (message, field) -> new PlanRevisionException("invalid_event", message));
+        // Only its type is the event's to judge: whether it names this placement needs the
+        // request's unit, and is the engine's admission rule when the revision is solved.
+        Object identifier = placement.get("placement_id");
+        if (identifier != null && !(identifier instanceof String)) {
+            throw new PlanRevisionException("invalid_event", "placement.placement_id is a string");
+        }
     }
 
     private static void requireName(Object value, String field) {
@@ -325,9 +357,10 @@ public final class PlanRevision {
             throw new PlanRevisionException("invalid_event", "events are a JSON array");
         }
         Map<String, Object> derived = thaw(request);
+        Set<String> hulls = hullTypes(request);
         PlacementIndex placements = new PlacementIndex();
         for (Object raw : list) {
-            Map<?, ?> event = requireShape(raw);
+            Map<?, ?> event = requireShape(raw, hulls);
             if (JsonValue.integer(event.get("sequence")).isEmpty()) {
                 throw new PlanRevisionException("invalid_event", "event sequence "
                         + CanonicalJson.spelling(event.get("sequence")) + " is not an integer");
@@ -402,13 +435,13 @@ public final class PlanRevision {
                 request.put("fixed_placements", fixed);
                 try {
                     for (Map<String, Object> entry : fixed) {
-                        keys.add(canonicalJson(withDefaultInstance(entry)));
+                        keys.add(canonicalJson(identity(entry)));
                     }
                 } catch (PlanRevisionException unspellable) {
                     indexable = false;
                 }
             }
-            Map<String, Object> placement = withDefaultInstance((Map<?, ?>) event.get("placement"));
+            Map<String, Object> placement = identity((Map<?, ?>) event.get("placement"));
             if (indexable) {
                 try {
                     if (!keys.add(canonicalJson(placement))) {
@@ -424,17 +457,22 @@ public final class PlanRevision {
             // reference's first-match and error order rather than make index construction an
             // earlier error.
             for (Map<String, Object> entry : fixed) {
-                if (same(withDefaultInstance(entry), placement)) {
+                if (same(identity(entry), placement)) {
                     return;
                 }
             }
             fixed.add(thaw(event.get("placement")));
         }
 
-        private static Map<String, Object> withDefaultInstance(Map<?, ?> entry) {
+        /**
+         * What makes two fixed entries one box: everything but {@code placement_id}, which only
+         * restates the container and position, with the default instance spelled out.
+         */
+        private static Map<String, Object> identity(Map<?, ?> entry) {
             Map<String, Object> keyed = new LinkedHashMap<>();
             keyed.put("container_instance", 1L);
             keyed.putAll(thaw(entry));
+            keyed.remove("placement_id");
             return keyed;
         }
     }
@@ -495,10 +533,20 @@ public final class PlanRevision {
         return previous;
     }
 
-    private static void checkRequest(Map<?, ?> revision, Map<?, ?> parent, int position, List<RevisionIssue> issues) {
+    private static void checkRequest(Map<?, ?> revision, Map<?, ?> parent, Object artifact, int position,
+            List<RevisionIssue> issues) {
         Map<String, Object> derived;
         try {
             derived = applyAll(parent.get("request"), revision.get("events"));
+            if (CutBoxStock.holdsCutBoxes(derived)) {
+                // The cut sizes live only in the approved artifact.
+                if (artifact == null) {
+                    issues.add(new RevisionIssue("artifact_required", position,
+                            "fixed items in a made-to-measure box are checked against the approved artifact"));
+                    return;
+                }
+                derived = stocked(derived, artifact, JsonValue.integer(revision.get("revision")).orElseThrow());
+            }
         } catch (PlanRevisionException error) {
             issues.add(new RevisionIssue("request_mismatch", position, "the events do not apply: " + error.getMessage()));
             return;
@@ -529,6 +577,12 @@ public final class PlanRevision {
         }
     }
 
+    @SuppressWarnings("unchecked") // thaw builds every object of the tree as a mutable LinkedHashMap.
+    private static Map<String, Object> stocked(Map<String, Object> derived, Object artifact, long revision) {
+        Map<Object, Object> tree = (Map<Object, Object>) (Map<?, ?>) derived;
+        return (Map<String, Object>) (Map<?, ?>) CutBoxStock.stocked(tree, artifact, revision);
+    }
+
     /** Equality as the canonical form sees it, so {@code 1.0} and {@code 1} are one value, as in every engine. */
     private static boolean same(Object left, Object right) {
         return canonicalJson(left).equals(canonicalJson(right));
@@ -552,7 +606,7 @@ public final class PlanRevision {
 
     /** A deep, mutable copy of a JSON tree that keeps every key and its order. */
     @SuppressWarnings("unchecked") // A JSON object's keys are strings; the canonical writer judges any other.
-    private static <T> T thaw(Object value) {
+    static <T> T thaw(Object value) {
         if (value instanceof Map<?, ?> members) {
             Map<Object, Object> copy = new LinkedHashMap<>();
             members.forEach((name, member) -> copy.put(name, thaw(member)));

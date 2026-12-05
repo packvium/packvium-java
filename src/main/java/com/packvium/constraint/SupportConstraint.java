@@ -3,8 +3,10 @@ package com.packvium.constraint;
 import com.packvium.constraint.internal.DirectSupportView;
 import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
+import com.packvium.domain.Deck;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.ItemInstance;
+import com.packvium.domain.PalletOverhang;
 import com.packvium.support.Formats;
 import java.math.BigInteger;
 import java.util.List;
@@ -43,7 +45,7 @@ public final class SupportConstraint implements PlacementConstraint {
     @Override
     public ConstraintResult evaluate(ConstraintContext context) {
         if (context.point().z() == 0) {
-            return ConstraintResult.allow();
+            return onFloor(context);
         }
         if (!canReject(context.item())) {
             return ConstraintResult.allow();
@@ -66,18 +68,45 @@ public final class SupportConstraint implements PlacementConstraint {
                         "multiple: rests on " + count + " item(s)");
             }
         }
+        boolean narrow = support.wideSupportingArea() == null;
+        return ratioAndCentroid(context, box, supporters, narrow ? support.supportingArea() : -1,
+                support.exactSupportingArea());
+    }
+
+    /**
+     * A floor is whole support unless it is a pallet deck: then the deck is the one supporter,
+     * judged by the same ratio and centre-of-gravity rule. The ground contact rules name
+     * supporting items, and the floor is none, so they do not apply. O(1).
+     */
+    private ConstraintResult onFloor(ConstraintContext context) {
+        Optional<Deck> deck = context.container().deck();
+        if (deck.isEmpty()) {
+            return ConstraintResult.allow();
+        }
+        AxisAlignedBox box = context.envelopeBox();
+        return ratioAndCentroid(context, box, List.of(deck.get().asBox()), -1,
+                PalletOverhang.deckContactArea(deck.get(), box));
+    }
+
+    /**
+     * The minimum ratio, then the centre of gravity over the supporters' contact hull.
+     * {@code narrowArea} is the supporting area when it fits a {@code long}, else -1, and
+     * {@code exactArea} is the same area exactly.
+     */
+    private ConstraintResult ratioAndCentroid(ConstraintContext context, AxisAlignedBox box,
+            List<AxisAlignedBox> supporters, long narrowArea, BigInteger exactArea) {
         double required = Math.max(globalMinimum, context.item().item().minimumSupportRatio());
         if (required <= 0) {
             return ConstraintResult.allow();
         }
         Dimensions envelope = context.envelopeDimensions();
-        boolean narrow = support.wideSupportingArea() == null && envelope.baseAreaFitsLong();
+        boolean narrow = narrowArea >= 0 && envelope.baseAreaFitsLong();
         boolean insufficient = narrow
-                ? support.supportingArea() < requiredArea(envelope.baseAreaTicks(), scaled(required))
-                : support.exactSupportingArea().compareTo(requiredArea(envelope.baseArea(), scaled(required))) < 0;
+                ? narrowArea < requiredArea(envelope.baseAreaTicks(), scaled(required))
+                : exactArea.compareTo(requiredArea(envelope.baseArea(), scaled(required))) < 0;
+        String areas = exactArea + "/" + envelope.baseArea();
         if (insufficient) {
-            return ConstraintResult.reject("insufficient_support",
-                    areas(support, envelope) + " < " + Formats.fixed6(required));
+            return ConstraintResult.reject("insufficient_support", areas + " < " + Formats.fixed6(required));
         }
         // Area alone is not stability: a candidate can clear the ratio while
         // overhanging its own centre of gravity, which the ratio check above cannot see.
@@ -86,14 +115,9 @@ public final class SupportConstraint implements PlacementConstraint {
         List<Point2D> hull = SupportPolygon.convexHull(SupportPolygon.contactHullPoints(box, supporters));
         if (!SupportPolygon.pointInHull(SupportPolygon.doubledCentroid(box), hull)) {
             return ConstraintResult.reject("centre_of_gravity_unsupported",
-                    areas(support, envelope) + " met but centroid outside the " + hull.size() + "-point support hull");
+                    areas + " met but centroid outside the " + hull.size() + "-point support hull");
         }
         return ConstraintResult.allow();
-    }
-
-    /** {@code supporting/base}, the two exact areas a refusal names. */
-    private static String areas(DirectSupportView support, Dimensions envelope) {
-        return support.exactSupportingArea() + "/" + envelope.baseArea();
     }
 
     /**

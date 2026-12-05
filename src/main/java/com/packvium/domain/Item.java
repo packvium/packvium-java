@@ -58,7 +58,7 @@ public record Item(
         metadata = Immutables.orderedMap(metadata);
         requireScalarRules(id, quantity, minimumSupportRatio, maxStackedItems, groundContactRule);
         requireRouteAndValue(dimensions, nestingHeight, stopIndex, value);
-        allowedRotations = admitRotations(allowedRotations, keepUpright);
+        allowedRotations = admitRotations(allowedRotations, keepUpright, shapeType);
         hullVertices = admitShape(shapeType, hullVertices, compressionRatioPpm, maxCompressionPressureKpa,
                 dimensions, nestingHeight);
     }
@@ -132,9 +132,13 @@ public record Item(
         }
     }
 
-    private static List<Rotation> admitRotations(List<Rotation> allowed, boolean keepUpright) {
+    /** A signed code is a hull's alone; {@code keep_upright} keeps the codes that leave z on {@code +H}. */
+    private static List<Rotation> admitRotations(List<Rotation> allowed, boolean keepUpright, ShapeType shape) {
+        if (shape != ShapeType.CONVEX_HULL && allowed.stream().anyMatch(Rotation::isSigned)) {
+            throw new ObjectRefusal("invalid_value", Rotation.SIGNED_CODE_NEEDS_A_HULL);
+        }
         List<Rotation> admitted = keepUpright
-                ? allowed.stream().filter(Rotation.upright()::contains).toList()
+                ? allowed.stream().filter(Rotation::isUpright).toList()
                 : List.copyOf(allowed);
         if (admitted.isEmpty()) {
             throw new ObjectRefusal("invalid_value", "at least one rotation must be allowed");

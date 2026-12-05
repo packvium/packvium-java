@@ -1,9 +1,14 @@
 package com.packvium.support;
 
+import com.packvium.domain.PlacementId;
+import com.packvium.domain.Point;
+import com.packvium.domain.Rotation;
 import com.packvium.validation.FixedPlacementException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiFunction;
 
 /**
@@ -15,22 +20,24 @@ import java.util.function.BiFunction;
  * reason {@code malformed} and the pointer of the bad value, spelled as every engine spells it.
  */
 public final class FixedPlacementShape {
-    public static final List<String> ORIENTATIONS = List.of("LWH", "LHW", "WLH", "WHL", "HLW", "HWL");
-
     /** The orientation rule as the request-error tables word a closed vocabulary. */
-    public static String orientationRule() {
-        return "must be one of " + CanonicalJson.spelling(ORIENTATIONS);
+    public static String orientationRule(boolean hull) {
+        return "must be one of " + CanonicalJson.spelling(Rotation.vocabulary(hull));
     }
+
     private static final List<String> REQUIRED = List.of("item_type", "container_type", "orientation");
     private static final List<String> FIELDS = List.of("item_type", "container_type", "orientation",
-            "container_instance", "position");
+            "container_instance", "position", "placement_id");
     private static final List<String> AXES = List.of("x", "y", "z");
 
     private FixedPlacementShape() {
     }
 
-    /** The entries as JSON gave them; absent or null is none. O(f) for f entries. */
-    public static List<Map<?, ?>> requireEntries(Object raw, String unit) {
+    /**
+     * The entries as JSON gave them; absent or null is none. {@code hullTypes} names the item types
+     * that are hulls, the only ones a signed orientation may fix. O(f) for f entries.
+     */
+    public static List<Map<?, ?>> requireEntries(Object raw, String unit, Set<String> hullTypes) {
         if (raw == null) {
             return List.of();
         }
@@ -40,9 +47,67 @@ public final class FixedPlacementShape {
         List<Map<?, ?>> shaped = new ArrayList<>();
         for (int index = 0; index < entries.size(); index++) {
             shaped.add(requireEntry(entries.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index,
-                    unit));
+                    unit, hullTypes));
         }
         return shaped;
+    }
+
+    /**
+     * The ids of the requested item types that are {@code convex_hull}, read from JSON items as
+     * written; anything that is not an item object names no hull. O(items).
+     */
+    public static Set<String> hullItemTypes(Object items) {
+        Set<String> hulls = new HashSet<>();
+        if (items instanceof List<?> entries) {
+            for (Object entry : entries) {
+                if (entry instanceof Map<?, ?> item && "convex_hull".equals(item.get("shape_type"))
+                        && item.get("id") instanceof String id) {
+                    hulls.add(id);
+                }
+            }
+        }
+        return hulls;
+    }
+
+    /**
+     * A fixed orientation from its item's vocabulary: an unknown code is {@code malformed} with the
+     * vocabulary listed, six codes for a box, and a signed code fixing a non-hull is
+     * {@code invalid_value}. Whether the item allows it is the admission check's rule. O(1).
+     */
+    public static void requireOrientation(Object value, boolean hull, String where, String field) {
+        FixedPlacementException refusal = RequestRules.orientationRefusal(value, hull, field, where + ".orientation",
+                (reason, at, detail) -> new FixedPlacementException(detail,
+                        reason.equals("not_allowed") ? "malformed" : reason, at));
+        if (refusal != null) {
+            throw refusal;
+        }
+    }
+
+    /**
+     * A fixed placement's optional {@code placement_id} restates the id its result placement will
+     * carry, with the position in ticks; null is absent. A non-string is {@code malformed}, like
+     * every other shape error here; a string naming another placement is {@code invalid_value}.
+     * O(1).
+     */
+    public static void requirePlacementId(Object value, String containerId, Point position, String itemType,
+            String orientation, String where, String field) {
+        if (value == null) {
+            return;
+        }
+        String at = field + "/placement_id";
+        if (!(value instanceof String stated)) {
+            throw malformed(where + ".placement_id is a string", at);
+        }
+        // A coordinate past 2^53 - 1 has no canonical spelling, and no container holds it: the
+        // admission check refuses such an entry as outside_container, so the id is not judged.
+        if (Math.max(position.x(), Math.max(position.y(), position.z())) > CanonicalJson.MAX_EXACT_MAGNITUDE) {
+            return;
+        }
+        String expected = PlacementId.of(containerId, position.x(), position.y(), position.z(), itemType, orientation);
+        if (!stated.equals(expected)) {
+            throw new FixedPlacementException(where + ".placement_id must be " + CanonicalJson.spelling(expected),
+                    "invalid_value", at);
+        }
     }
 
     /**
@@ -69,7 +134,8 @@ public final class FixedPlacementShape {
         return object;
     }
 
-    private static Map<?, ?> requireEntry(Object raw, String where, String field, String unit) {
+    private static Map<?, ?> requireEntry(Object raw, String where, String field, String unit,
+            Set<String> hullTypes) {
         if (!(raw instanceof Map<?, ?> entry)) {
             throw malformed(where + " is an object", field);
         }
@@ -86,9 +152,8 @@ public final class FixedPlacementShape {
                 throw malformed(where + "." + name + " is a non-empty string", field + "/" + name);
             }
         }
-        if (!(entry.get("orientation") instanceof String orientation) || !ORIENTATIONS.contains(orientation)) {
-            throw malformed(where + ".orientation " + orientationRule(), field + "/orientation");
-        }
+        requireOrientation(entry.get("orientation"), hullTypes.contains(entry.get("item_type")), where,
+                field + "/orientation");
         long instance = entry.containsKey("container_instance")
                 ? JsonValue.integer(entry.get("container_instance")).orElse(0L)
                 : 1;
@@ -103,6 +168,9 @@ public final class FixedPlacementShape {
                 requireCoordinate(point.get(axis), where + ".position." + axis, field + "/position/" + axis, unit);
             }
         }
+        Point ticks = new Point(coordinate(point, "x", unit), coordinate(point, "y", unit), coordinate(point, "z", unit));
+        requirePlacementId(entry.get("placement_id"), entry.get("container_type") + "#" + instance, ticks,
+                (String) entry.get("item_type"), (String) entry.get("orientation"), where, field);
         return entry;
     }
 
@@ -120,6 +188,10 @@ public final class FixedPlacementShape {
         if (verdict == MeasureReading.Verdict.UNREADABLE || verdict == MeasureReading.Verdict.TOO_LARGE) {
             throw malformed(where + " is a measure", field);
         }
+    }
+
+    private static long coordinate(Map<?, ?> point, String axis, String unit) {
+        return point.containsKey(axis) ? MeasureReading.ticks(point.get(axis), MeasureReading.Kind.LENGTH, unit) : 0;
     }
 
     private static FixedPlacementException malformed(String detail, String field) {

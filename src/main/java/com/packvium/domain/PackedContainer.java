@@ -96,22 +96,36 @@ public record PackedContainer(
 
     /**
      * The largest envelope x2, y2 and z2 of its placements: a flat bag's conformed package,
-     * or a made-to-measure box's extent before it is rounded onto the machine grid;
-     * empty for any other container. O(p).
+     * or a made-to-measure box's extent before it is rounded onto the machine grid; a pallet's
+     * deck grown by the overhang it used, at its load's height. Empty for any other container.
+     * O(p).
      */
     public Optional<Dimensions> achievedDimensions() {
+        if (container.deck().isPresent()) {
+            return Optional.of(PalletOverhang.achievedDimensions(container.deck().get(), envelopeBoxes()));
+        }
         if (!container.isFlatBag() && container.madeToMeasure().isEmpty()) {
             return Optional.empty();
         }
         return Optional.of(FlatBag.extentOf(placements).toDimensions());
     }
 
-    /** What a carrier measures: a bag's achieved package, else the declared outer size. */
+    /**
+     * What a carrier measures: a bag's achieved package, a pallet's footprint grown by its
+     * overhang, else the declared outer size.
+     */
     public Dimensions billedDimensions() {
+        if (container.deck().isPresent()) {
+            return PalletOverhang.billedDimensions(container, container.deck().get(), envelopeBoxes());
+        }
         if (container.isFlatBag()) {
             return achievedDimensions().orElseThrow();
         }
         return container.outerDimensions().orElse(container.innerDimensions());
+    }
+
+    private List<AxisAlignedBox> envelopeBoxes() {
+        return placements.stream().map(Placement::envelopeBox).toList();
     }
 
     public Item asItem() {

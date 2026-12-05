@@ -21,4 +21,6 @@ exactly 100mm fits:       true
 one tick over does not:   false
 
 on the wire: {"ticks":5029200,"value":"314.325","unit":"mm"} {"ticks":9979032140,"value":"1247.3790175","unit":"g"}
+
+units.weight: invalid_request: /units/weight: is not a known field (not_allowed)
 packed 3 shelves, 0 left over

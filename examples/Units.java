@@ -4,7 +4,10 @@ import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.Item;
 import com.packvium.result.PackingResult;
+import com.packvium.serialization.InvalidRequestException;
+import com.packvium.serialization.JsonReader;
 import com.packvium.serialization.JsonWriter;
+import com.packvium.serialization.RequestPacker;
 import com.packvium.unit.Length;
 import com.packvium.unit.Weight;
 import java.util.List;
@@ -15,7 +18,7 @@ import java.util.List;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Units.java
+ *     java -cp target/packvium-1.10.0.jar examples/Units.java
  * </pre>
  *
  * <p>Packing is arithmetic about physical space, and floating point is the wrong tool for it:
@@ -85,6 +88,22 @@ public final class Units {
         System.out.printf("\non the wire: %s %s\n",
                 JsonWriter.write(Length.parse("12 3/8 in").toMap("mm")),
                 JsonWriter.write(Weight.parse("2 3/4 lb").toMap("g")));
+
+        // A JSON request's `units` sets the length unit and nothing else. A weight names its own
+        // unit or is grams, so `units.weight` would have to override what the weight says -- it
+        // is refused instead of being read either way.
+        try {
+            RequestPacker.pack(JsonReader.parse("""
+                    {"units": {"length": "mm", "weight": "kg"},
+                     "configuration": {"time_limit_ms": 60000},
+                     "items": [{"id": "tin", "weight": "450",
+                                "dimensions": {"length": "80", "width": "80", "height": "110"}}],
+                     "containers": [{"id": "carton",
+                                     "inner_dimensions": {"length": "200", "width": "200", "height": "200"}}]}
+                    """));
+        } catch (InvalidRequestException refusal) {
+            System.out.printf("\nunits.weight: %s (%s)\n", refusal.getMessage(), refusal.reason());
+        }
 
         // An example must not change answer merely because the host was busy. This solve needs
         // a fraction of the budget below; the generous wall-clock value is only a safety fuse, so

@@ -10,6 +10,7 @@ import com.packvium.constraint.PlacementConstraint;
 import com.packvium.constraint.SupportConstraint;
 import com.packvium.constraint.TagCountConstraint;
 import com.packvium.constraint.Violation;
+import com.packvium.constraint.VolumeReserve;
 import com.packvium.constraint.internal.LoadSupportGraph;
 import com.packvium.domain.AxisAlignedBox;
 import com.packvium.domain.AxlePair;
@@ -19,6 +20,7 @@ import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.FlatBag;
 import com.packvium.domain.Item;
 import com.packvium.domain.ItemInstance;
+import com.packvium.domain.MadeToMeasure;
 import com.packvium.domain.Nesting;
 import com.packvium.domain.Obstacle;
 import com.packvium.domain.PackedContainer;
@@ -151,6 +153,10 @@ public final class IndependentSolutionValidator {
             }
             Container expected = machine.fabricate(FlatBag.extentOf(packed.placements()));
             Container box = packed.container();
+            if (!box.innerDimensions().equals(expected.innerDimensions())
+                    && reserveCut(packed, expected, Sides.of(machine.innerDimensions()))) {
+                expected = machine.fabricate(Sides.of(box.innerDimensions()));
+            }
             if (!box.innerDimensions().equals(expected.innerDimensions())) {
                 issues.add(new ValidationIssue("fabricated_dimensions_mismatch", packed.id()));
             }
@@ -165,6 +171,27 @@ public final class IndependentSolutionValidator {
             }
         }
         return issues;
+    }
+
+    /**
+     * A box larger than the tight cut is admitted when the tight box breaks the void-fill reserve
+     * and the larger one is on the machine grid within the maximum; whether it keeps the reserve
+     * is checked with every other container's reserve. O(1).
+     */
+    private static boolean reserveCut(PackedContainer packed, Container tight, Sides maximum) {
+        if (tight.voidFillReserveRatio() == 0 || tight.madeToMeasure().isEmpty()) {
+            return false;
+        }
+        MadeToMeasure spec = tight.madeToMeasure().get();
+        Sides cut = Sides.of(packed.container().innerDimensions());
+        Sides low = Sides.of(tight.innerDimensions());
+        for (int axis = 0; axis < 3; axis++) {
+            if (cut.get(axis) < low.get(axis) || cut.get(axis) > maximum.get(axis)
+                    || (cut.get(axis) - spec.minimum().get(axis)) % spec.increment().get(axis) != 0) {
+                return false;
+            }
+        }
+        return packed.usedVolume().compareTo(VolumeReserve.usable(tight)) > 0;
     }
 
     /**
@@ -207,12 +234,12 @@ public final class IndependentSolutionValidator {
         /** Ordered as Python orders its tuples: text by code point, coordinates as numbers. */
         static List<FixedKey> sorted(List<FixedKey> keys) {
             return StableSorter.sortBy(keys, key -> SortKey.of(key.containerId, key.itemId, key.position.x(),
-                    key.position.y(), key.position.z(), key.rotation.name()));
+                    key.position.y(), key.position.z(), key.rotation.code()));
         }
 
         String detail() {
             return itemId + " in " + containerId + " at (" + position.x() + ", " + position.y() + ", " + position.z()
-                    + ") " + rotation.name();
+                    + ") " + rotation.code();
         }
     }
 
@@ -285,7 +312,8 @@ public final class IndependentSolutionValidator {
         if (container.isFlatBag()) {
             // The girth rule over the envelopes alone; the frame is checked above.
             Sides extent = FlatBag.extentOf(placements);
-            if (!FlatBag.girthAdmits(container.innerDimensions(), extent.length(), extent.width(), extent.height())) {
+            if (!FlatBag.girthAdmits(container.innerDimensions(), extent.length(), extent.width(), extent.height(),
+                    container.sideGussetTicks())) {
                 issues.add(new ValidationIssue("bag_girth_exceeded", packed.id()));
             }
         }

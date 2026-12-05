@@ -49,6 +49,29 @@ public final class CanonicalJson {
     }
 
     /**
+     * {@link #encode} of {@code values}, except that a lone UTF-16 surrogate in a string is written
+     * as its backslash-u escape in lowercase hex, as ECMAScript's {@code JSON.stringify} writes it,
+     * instead of refused. For an identifier built from caller-chosen ids ({@code placement_id}): a
+     * request may name a container that way, and an answer must still name its placements.
+     */
+    public static String identifier(List<?> values) {
+        StringBuilder out = new StringBuilder();
+        out.append('[');
+        for (int index = 0; index < values.size(); index++) {
+            if (index > 0) {
+                out.append(',');
+            }
+            Object value = values.get(index);
+            if (value instanceof String text) {
+                appendString(text, out, true);
+            } else {
+                write(value, out);
+            }
+        }
+        return out.append(']').toString();
+    }
+
+    /**
      * How a refusal quotes a value: its canonical JSON, the one spelling every engine shares, so no
      * engine's own representation leaks into a message another engine must match.
      */
@@ -66,7 +89,7 @@ public final class CanonicalJson {
         } else if (value instanceof Boolean flag) {
             out.append(flag ? "true" : "false");
         } else if (value instanceof String text) {
-            appendString(text, out);
+            appendString(text, out, false);
         } else if (value instanceof Long || value instanceof Integer || value instanceof Short
                 || value instanceof Byte) {
             out.append(integer(((Number) value).longValue()));
@@ -102,7 +125,7 @@ public final class CanonicalJson {
                 throw new CanonicalJsonException("invalid_value", "object key " + entry.getKey() + " is not a string");
             }
             StringBuilder spelled = new StringBuilder(name.length() + 2);
-            appendString(name, spelled);
+            appendString(name, spelled, false);
             members.add(new Member(name, spelled.toString(), entry.getValue()));
         }
         members.sort((left, right) -> left.name().compareTo(right.name()));
@@ -121,7 +144,7 @@ public final class CanonicalJson {
     private record Member(String name, String spelled, Object value) {
     }
 
-    private static void appendString(String text, StringBuilder out) {
+    private static void appendString(String text, StringBuilder out, boolean escapeLoneSurrogates) {
         out.append('"');
         for (int index = 0; index < text.length(); index++) {
             char character = text.charAt(index);
@@ -133,14 +156,15 @@ public final class CanonicalJson {
                 case '\n' -> out.append("\\n");
                 case '\f' -> out.append("\\f");
                 case '\r' -> out.append("\\r");
-                default -> index = appendCharacter(text, index, character, out);
+                default -> index = appendCharacter(text, index, character, out, escapeLoneSurrogates);
             }
         }
         out.append('"');
     }
 
     /** Appends one character, or a whole surrogate pair, and returns the index of its last unit. */
-    private static int appendCharacter(String text, int index, char character, StringBuilder out) {
+    private static int appendCharacter(String text, int index, char character, StringBuilder out,
+            boolean escapeLoneSurrogates) {
         if (character < 0x20) {
             out.append("\\u00").append(Character.forDigit(character >> 4, 16)).append(Character.forDigit(character & 0xF, 16));
             return index;
@@ -151,6 +175,10 @@ public final class CanonicalJson {
         }
         boolean paired = Character.isHighSurrogate(character) && index + 1 < text.length()
                 && Character.isLowSurrogate(text.charAt(index + 1));
+        if (!paired && escapeLoneSurrogates) {
+            out.append("\\u").append(Integer.toHexString(character));
+            return index;
+        }
         if (!paired) {
             throw new CanonicalJsonException("invalid_string", "a string carries a lone UTF-16 surrogate");
         }

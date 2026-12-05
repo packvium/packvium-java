@@ -1,7 +1,9 @@
+import com.packvium.domain.Rotation;
 import com.packvium.serialization.RequestPacker;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Shapes: when an item is not its box.
@@ -9,7 +11,7 @@ import java.util.Map;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Shapes.java
+ *     java -cp target/packvium-1.10.0.jar examples/Shapes.java
  * </pre>
  *
  * <p>Every other example treats an item as the box it declares. That is the default and it is
@@ -22,7 +24,10 @@ import java.util.Map;
  * quietly packed a hull as its bounding box would return a plan that validates and does not
  * physically fit, so the value must be asked for.
  *
- * <p>Both are written here through {@code RequestPacker.pack}, the request contract every
+ * <p>The last section is a container rather than an item: a bag whose sides fold out
+ * ({@code gusseted_bag}) holds a thicker load than a flat one of the same width.
+ *
+ * <p>All of it is written here through {@code RequestPacker.pack}, the request contract every
  * Packvium engine shares, so the same document runs unchanged against every Packvium engine.
  */
 public final class Shapes {
@@ -74,6 +79,64 @@ public final class Shapes {
         // exactly -- a hull on a route, a hull under a configured clearance, a compressible item
         // with `nesting_height`. A wrong answer that validates is worse than a refusal that does
         // not, which is the whole reason these are opt-in.
+
+        System.out.print("\nconvex_hull -- two copies of one wedge\n");
+        summarise("six rotations", twoCopies(List.of()));
+        List<String> everyRotation = Rotation.every().stream().map(Rotation::code).toList();
+        summarise("all 24 rotations", twoCopies(everyRotation));
+        System.out.printf("  %-22s %s\n", "orientations used", orientations(twoCopies(everyRotation)));
+
+        System.out.print("\ndeformable_boundary -- one pouch, flat and gusseted\n");
+        summarise("flat_bag", pouch(Map.of("kind", "flat_bag")));
+        summarise("gusseted_bag, 25 mm", pouch(Map.of("kind", "gusseted_bag", "side_gusset_depth", "25")));
+    }
+
+    // -------------------------------------------------------- 24 rotations for a hull
+    //
+    // The two wedges above are mirror images of each other, so the six rotations a box knows --
+    // each one a permutation of the axes -- can turn the lower wedge into the upper one. Two
+    // *copies of the same wedge* are a different problem: the second copy must be turned half a
+    // revolution about the vertical axis to meet the first along the diagonal, and that is a
+    // signed rotation, `-L-W+H`, which no permutation of the axes reaches.
+    //
+    // A `convex_hull` item may list all 24 proper rotations of a cube. The six legacy codes keep
+    // their names and stay the default list, so a request that names no signed code is answered
+    // exactly as before; a signed code on anything but a hull is refused.
+
+    /** Two copies of the lower wedge; an empty list keeps the default rotations. */
+    private static Map<String, Object> twoCopies(List<String> rotations) {
+        Map<String, Object> item = wedge("wedge", LOWER_WEDGE);
+        item.put("quantity", 2L);
+        if (!rotations.isEmpty()) {
+            item.put("allowed_rotations", rotations);
+        }
+        return request(List.of(item), crate("100", "100", "100"));
+    }
+
+    private static String orientations(Map<String, Object> request) {
+        List<?> containers = (List<?>) RequestPacker.pack(request).get("containers");
+        return containers.stream().flatMap(container -> placements(container).stream())
+                .map(placement -> String.valueOf(((Map<?, ?>) placement).get("orientation")))
+                .collect(Collectors.joining(", "));
+    }
+
+    // ------------------------------------------------------------------ gusseted bags
+    //
+    // A flat bag (`deformable_boundary.kind: flat_bag`) is a pouch with no sides: whatever goes in
+    // pushes its two faces apart, and the bag's width pays for that thickness. Its rule is
+    // `b + c <= W` -- the load's width plus its thickness within the bag's flat width. A gusseted
+    // bag folds extra material into its sides, `side_gusset_depth` of it, so the same rule reads
+    // `b + c <= W + G`. Everything else about the bag is the flat bag's.
+    //
+    // The books are 100 mm wide and 20 mm thick, and the pouch is 150 mm wide. Flat, it holds
+    // 50 mm of thickness, so two books; a 25 mm gusset lets it hold 75 mm, so three.
+
+    private static Map<String, Object> pouch(Map<String, String> boundary) {
+        Map<String, Object> book = Map.of("id", "book", "quantity", 4L, "weight", "300 g",
+                "allowed_rotations", List.of("LWH"),
+                "dimensions", Map.of("length", "200", "width", "100", "height", "20"));
+        return request(List.of(book), List.of(Map.of("id", "pouch", "quantity", 1L, "deformable_boundary", boundary,
+                "inner_dimensions", Map.of("length", "300", "width", "150", "height", "100"))));
     }
 
     private static Map<String, String> vertex(String x, String y, String z) {

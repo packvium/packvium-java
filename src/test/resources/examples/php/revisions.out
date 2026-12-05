@@ -11,10 +11,11 @@
 ==============================================================================
 2. What happened on the dock, recorded against that plan
 ==============================================================================
-  revision 1, parent sha256:539d126945f30b8e...
-  approved artifact sha256:cae2ab8f75928340..., replay exact
+  revision 1, parent sha256:fd4ff9ce78fb104d...
+  approved artifact sha256:1c5c7ae4251efdcc..., replay exact
   slabs still to pack: 1
   fixed placements:    1
+  locked by id:        ["tote#1",0,0,0,"cube","LWH"]
 
   The events are applied to the request, not to the result: one slab fewer, and the
   cube becomes a fixed placement. The revision names its parent and the artifact it
@@ -41,3 +42,17 @@
   An edited request no longer equals what its parent's request and its own events
   produce, and any later revision would stop naming it as a parent. An event that
   contradicts the request is refused by name rather than applied as a best guess.
+
+==============================================================================
+5. A box already cut to measure is stocked, not cut again
+==============================================================================
+  containers offered:  machine, machine@1#1
+  the lock now points at machine@1#1
+  replanned into:      8 cubes in a machine@1#1, 210 mm a side
+  audit without the artifact: artifact_required
+  audit with it:              no issues
+
+  A locked cube sits in a box the machine has already cut, so the replan cannot cut
+  that box again. The derived request offers it as stock, `machine@1#1`, at the cut
+  size, price and tare, while new boxes are still cut to measure. The cut size is
+  read from the approved artifact, so checking such a revision needs that artifact.

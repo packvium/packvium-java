@@ -2,6 +2,7 @@ package com.packvium.domain;
 
 import com.packvium.support.ObjectRefusal;
 import com.packvium.support.PythonRepr;
+import com.packvium.unit.Length;
 import com.packvium.unit.Weight;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,7 +29,10 @@ public record Container(
         List<String> accessDirections,
         List<Placement> preloaded,
         Optional<String> deformableBoundary,
-        Optional<MadeToMeasure> madeToMeasure) {
+        Optional<MadeToMeasure> madeToMeasure,
+        Optional<OverhangLimit> palletOverhangLimit,
+        Optional<Deck> deck,
+        Optional<Length> sideGussetDepth) {
 
     /**
      * {@code accessDirections} are the walls this container can be unloaded through.
@@ -46,6 +50,14 @@ public record Container(
      * conforms to its contents ({@link FlatBag}). {@code madeToMeasure}: cut to measure by
      * an on-demand box machine whose largest box is {@code innerDimensions}; a packed
      * result carries the fabricated box instead.
+     *
+     * <p>{@code sideGussetDepth}: a {@code "gusseted_bag"}'s side gusset G, which widens its width
+     * girth to W + G; required for that kind and refused for every other container.
+     *
+     * <p>{@code palletOverhangLimit}: how far a load may pass this pallet deck's edges
+     * ({@link PalletOverhang}). {@code deck}: the deck inside a solving frame, set only by
+     * {@link PalletOverhang#solvingFrame}, which widens {@code innerDimensions} to the frame and
+     * drops the limit, so a frame is never widened twice.
      */
     public Container {
         preloaded = List.copyOf(preloaded);
@@ -57,8 +69,15 @@ public record Container(
             throw new ObjectRefusal("invalid_value", "container id is required");
         }
         if (deformableBoundary.isPresent()) {
+            // The gusset belongs to the bag's own block, which the JSON order reads before the exclusions.
+            requireGussetRule(deformableBoundary.get().equals(FlatBag.GUSSETED_BAG), innerDimensions, sideGussetDepth);
             requireBagFields(deformableBoundary.get(), obstacles, axles, accessDirections, maxStackDensity,
-                    outerDimensions, voidFillReserveRatio);
+                    outerDimensions, voidFillReserveRatio, palletOverhangLimit);
+        } else if (sideGussetDepth.isPresent()) {
+            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+        }
+        if (palletOverhangLimit.isPresent()) {
+            requirePalletFields(obstacles, axles, accessDirections, voidFillReserveRatio, madeToMeasure);
         }
         madeToMeasure.ifPresent(machine -> machine.admits(Sides.of(innerDimensions)));
         if (quantity.isPresent() && quantity.get() <= 0) {
@@ -76,7 +95,7 @@ public record Container(
         if (tagLimits.values().stream().anyMatch(limit -> limit < 1)) {
             throw new ObjectRefusal("below_minimum", "tag_limits must be at least 1");
         }
-        if (outerDimensions.isPresent() && !innerDimensions.fitsInside(outerDimensions.get())) {
+        if (outerDimensions.isPresent() && !declaredInnerOf(innerDimensions, deck).fitsInside(outerDimensions.get())) {
             throw new ObjectRefusal("invalid_value", "outer dimensions cannot be smaller than inner dimensions");
         }
         requireObstaclesInside(innerDimensions, obstacles);
@@ -88,11 +107,39 @@ public record Container(
     public Container withPreloaded(List<Placement> placements) {
         return new Container(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, quantity,
                 obstacles, tags, maxItems, metadata, voidFillReserveRatio, tagLimits, maxStackDensity, axles,
-                rateTable, accessDirections, placements, deformableBoundary, madeToMeasure);
+                rateTable, accessDirections, placements, deformableBoundary, madeToMeasure, palletOverhangLimit, deck,
+                sideGussetDepth);
     }
 
     public boolean isFlatBag() {
         return deformableBoundary.isPresent();
+    }
+
+    /** The side gusset depth G in ticks; 0 for a flat bag and every rigid container. */
+    public long sideGussetTicks() {
+        return sideGussetDepth.map(Length::ticks).orElse(0L);
+    }
+
+    /**
+     * The same container packed in {@code inner} with {@code frameDeck} as its only weight-bearing
+     * floor, and no overhang limit: how {@link PalletOverhang} builds a pallet's solving frame and
+     * its deck rung. A frame states no limit, so it is never widened twice. O(1).
+     */
+    Container framed(Dimensions inner, Optional<Deck> frameDeck) {
+        return new Container(id, inner, outerDimensions, tareWeight, maxPayload, costMinor, quantity, obstacles, tags,
+                maxItems, metadata, voidFillReserveRatio, tagLimits, maxStackDensity, axles, rateTable,
+                accessDirections, preloaded, deformableBoundary, madeToMeasure, Optional.empty(), frameDeck,
+                sideGussetDepth);
+    }
+
+    /** The inner size the caller declared: a solving frame's deck at its height, else {@code innerDimensions}. */
+    public Dimensions declaredInner() {
+        return declaredInnerOf(innerDimensions, deck);
+    }
+
+    private static Dimensions declaredInnerOf(Dimensions inner, Optional<Deck> deck) {
+        return deck.map(floor -> Dimensions.ofTicks(floor.length(), floor.width(), inner.height().ticks()))
+                .orElse(inner);
     }
 
     /** The declared container solved inside {@code rung}: same id, everything else unchanged. */
@@ -125,7 +172,7 @@ public record Container(
     private Container resized(Dimensions inner, Optional<Dimensions> outer, long cost, Weight tare) {
         return new Container(id, inner, outer, tare, maxPayload, cost, quantity, obstacles, tags, maxItems, metadata,
                 voidFillReserveRatio, tagLimits, maxStackDensity, axles, rateTable, accessDirections, preloaded,
-                deformableBoundary, madeToMeasure);
+                deformableBoundary, madeToMeasure, palletOverhangLimit, deck, sideGussetDepth);
     }
 
     /**
@@ -134,7 +181,7 @@ public record Container(
      */
     private static void requireBagFields(String kind, List<Obstacle> obstacles, Optional<AxlePair> axles,
             List<String> accessDirections, Optional<Weight> maxStackDensity, Optional<Dimensions> outerDimensions,
-            double voidFillReserveRatio) {
+            double voidFillReserveRatio, Optional<OverhangLimit> palletOverhangLimit) {
         if (!FlatBag.KINDS.contains(kind)) {
             throw new ObjectRefusal("not_allowed", "unknown deformable_boundary kind " + PythonRepr.string(kind));
         }
@@ -145,9 +192,52 @@ public record Container(
         present.put("max_stack_density", maxStackDensity.isPresent());
         present.put("outer_dimensions", outerDimensions.isPresent());
         present.put("void_fill_reserve_ratio", voidFillReserveRatio > 0);
+        present.put("pallet_overhang_limit", palletOverhangLimit.isPresent());
+        refuseFirst(present, "deformable_boundary");
+    }
+
+    /**
+     * A gusseted bag's side gusset is required, positive and no deeper than the bag is wide: a
+     * deeper fold would have no flat sheet left to fold from. A flat bag takes none. O(1).
+     */
+    private static void requireGussetRule(boolean gusseted, Dimensions inner, Optional<Length> depth) {
+        if (depth.isEmpty()) {
+            if (gusseted) {
+                throw new ObjectRefusal("missing_field", "a gusseted_bag requires side_gusset_depth");
+            }
+            return;
+        }
+        if (!gusseted) {
+            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+        }
+        if (depth.get().ticks() <= 0) {
+            throw new ObjectRefusal("invalid_value", "side_gusset_depth must be positive");
+        }
+        if (depth.get().ticks() > inner.width().ticks()) {
+            throw new ObjectRefusal("invalid_value", "side_gusset_depth exceeds inner_dimensions width");
+        }
+    }
+
+    /**
+     * The fields a pallet with an overhang limit refuses: each reads the declared frame or a wall
+     * the widened frame moves. The JSON path refuses the same combinations as
+     * {@code unsupported_feature} first.
+     */
+    private static void requirePalletFields(List<Obstacle> obstacles, Optional<AxlePair> axles,
+            List<String> accessDirections, double voidFillReserveRatio, Optional<MadeToMeasure> madeToMeasure) {
+        Map<String, Boolean> present = new LinkedHashMap<>();
+        present.put("obstacles", !obstacles.isEmpty());
+        present.put("axles", axles.isPresent());
+        present.put("access_directions", !accessDirections.isEmpty());
+        present.put("void_fill_reserve_ratio", voidFillReserveRatio > 0);
+        present.put("made_to_measure", madeToMeasure.isPresent());
+        refuseFirst(present, "pallet_overhang_limit");
+    }
+
+    private static void refuseFirst(Map<String, Boolean> present, String beside) {
         for (Map.Entry<String, Boolean> field : present.entrySet()) {
             if (field.getValue()) {
-                throw new ObjectRefusal("not_allowed", field.getKey() + " cannot be combined with deformable_boundary");
+                throw new ObjectRefusal("not_allowed", field.getKey() + " cannot be combined with " + beside);
             }
         }
     }
@@ -206,6 +296,8 @@ public record Container(
         private List<String> accessDirections = List.of();
         private String deformableBoundary;
         private MadeToMeasure madeToMeasure;
+        private OverhangLimit palletOverhangLimit;
+        private Length sideGussetDepth;
 
         private Builder(String id, Dimensions innerDimensions) {
             this.id = id;
@@ -297,13 +389,24 @@ public record Container(
             return this;
         }
 
+        public Builder palletOverhangLimit(OverhangLimit value) {
+            palletOverhangLimit = value;
+            return this;
+        }
+
+        public Builder sideGussetDepth(Length value) {
+            sideGussetDepth = value;
+            return this;
+        }
+
         public Container build() {
             return new Container(id, innerDimensions, Optional.ofNullable(outerDimensions), tareWeight,
                     Optional.ofNullable(maxPayload), costMinor, Optional.ofNullable(quantity), obstacles, tags,
                     Optional.ofNullable(maxItems), metadata, voidFillReserveRatio, tagLimits,
                     Optional.ofNullable(maxStackDensity), Optional.ofNullable(axles),
                     Optional.ofNullable(rateTable), accessDirections, List.of(), Optional.ofNullable(deformableBoundary),
-                    Optional.ofNullable(madeToMeasure));
+                    Optional.ofNullable(madeToMeasure), Optional.ofNullable(palletOverhangLimit), Optional.empty(),
+                    Optional.ofNullable(sideGussetDepth));
         }
     }
 }

@@ -131,7 +131,7 @@ final class UnpackedReasons {
      * the girth rule too, so a bag too thin for an item proves it unplaceable.
      */
     static boolean fitsAlone(Container container, Dimensions dimensions) {
-        return container.isFlatBag() ? FlatBag.fitsAlone(container.innerDimensions(), dimensions)
+        return container.isFlatBag() ? FlatBag.fitsAlone(container.innerDimensions(), dimensions, container.sideGussetTicks())
                 : dimensions.fitsInside(container.innerDimensions());
     }
 

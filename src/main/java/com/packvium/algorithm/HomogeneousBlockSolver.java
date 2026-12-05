@@ -139,7 +139,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
         if (!constraints.isEmpty() || !container.obstacles().isEmpty() || !container.preloaded().isEmpty()
                 || container.axles().isPresent()
                 || !container.tagLimits().isEmpty() || container.maxStackDensity().isPresent()
-                || container.voidFillReserveRatio() > 0 || container.isFlatBag()) {
+                || container.voidFillReserveRatio() > 0 || container.isFlatBag() || container.deck().isPresent()) {
             return false;
         }
         return items.stream().map(ItemInstance::item).allMatch(HomogeneousBlockSolver::unrestricted);
@@ -480,7 +480,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
             key.addAll(List.of(usedVolume.negate(), -spaceFill, -count));
         }
         key.addAll(List.of(space.origin().z(), space.origin().y(), space.origin().x(), itemId,
-                form.rotation().name(), lattice.nx(), lattice.ny(), lattice.nz()));
+                form.rotation().code(), lattice.nx(), lattice.ny(), lattice.nz()));
         return new Block(space, itemId, form.rotation(), form.physical(), form.envelope(), lattice.nx(), lattice.ny(),
                 lattice.nz(), count, (BigInteger) key.get(0), new SortKey(key));
     }

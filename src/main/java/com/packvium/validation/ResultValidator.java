@@ -64,6 +64,7 @@ public final class ResultValidator {
         List<ResultIssue> issues = new ArrayList<>();
         Object validated = Lattice.materialize(coordinatesRequired, result, items, containers, clearance, issues);
         Accounting.checkStructure(validated, issues);
+        checkCurrency(request, validated, issues);
         Facts.checkAlgorithmMetrics(validated, issues);
         Facts.checkEffortBudget(request, validated, issues);
         Facts.checkResultFacts(validated, issues);
@@ -73,6 +74,7 @@ public final class ResultValidator {
         Ordered<ContainerSpec> fabricated = checkContainers(validated, result, context, globalSupport, issues);
         checkContainerCounts(validated, configuration, containers, issues);
         ObjectiveCheck.checkFixedPlacements(request, validated, unit, issues);
+        PlacementIds.check(result, issues);
         ObjectiveCheck.checkGroups(request, validated, issues);
         ObjectiveCheck.checkSolverSelection(request, validated, issues);
         List<BigInteger> score = ObjectiveCheck.check(request, validated, context, fabricated, issues);
@@ -91,6 +93,16 @@ public final class ResultValidator {
             throw MalformedResult.shape("a document is not a JSON object");
         }
         return document;
+    }
+
+    /** The result echoes the request's currency, and states none it did not declare; null is absent. O(1). */
+    private static void checkCurrency(Object request, Object result, List<ResultIssue> issues) {
+        Object requested = Json.get(request, "currency");
+        Object reported = Json.get(result, "currency");
+        if (!Json.equals(reported, requested)) {
+            issues.add(new ResultIssue("currency_mismatch", "reported " + PyFormat.repr(reported) + ", requested "
+                    + PyFormat.repr(requested)));
+        }
     }
 
     private static void checkInfeasibleProof(Object result, List<ResultIssue> issues) {

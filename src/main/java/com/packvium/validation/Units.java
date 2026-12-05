@@ -63,8 +63,9 @@ final class Units {
 
     /**
      * {@code units.length} as every engine reads it: {@code units} or {@code units.length} absent
-     * or null is millimetres; {@code units} that is not an object, or a length unit the engines do
-     * not know, is refused naming the field rather than failing inside the arithmetic.
+     * or null is millimetres; {@code units} that is not an object, a key other than {@code length}
+     * (the first in code-point order), or a length unit the engines do not know, is refused naming
+     * the field rather than failing inside the arithmetic.
      */
     static String lengthUnit(Object request) {
         Object units = Json.get(request, "units");
@@ -73,6 +74,11 @@ final class Units {
         }
         if (!Json.isDict(units)) {
             throw MalformedResult.contract("units must be an object");
+        }
+        List<Object> unknown = new ArrayList<>(((Map<?, ?>) units).keySet());
+        unknown.removeIf(key -> Json.isText(key, "length"));
+        if (!unknown.isEmpty()) {
+            throw MalformedResult.contract("units." + Json.sorted(unknown).get(0) + " is not a known field");
         }
         Object length = Json.get(units, "length");
         if (length == null) {

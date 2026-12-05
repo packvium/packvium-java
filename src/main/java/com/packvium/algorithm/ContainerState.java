@@ -9,6 +9,7 @@ import com.packvium.domain.ItemInstance;
 import com.packvium.domain.LatticeSummary;
 import com.packvium.domain.Nesting;
 import com.packvium.domain.Obstacle;
+import com.packvium.domain.PalletOverhang;
 import com.packvium.domain.Placement;
 import com.packvium.domain.Point;
 import com.packvium.domain.ShapeType;
@@ -133,12 +134,17 @@ public final class ContainerState {
 
     /**
      * What a carrier measures for this container as filled: a flat bag's running extents (empty
-     * for an empty bag, which bills nothing by volume), else the declared outer size, else the
-     * inner size. O(1).
+     * for an empty bag, which bills nothing by volume), a pallet's footprint grown by the overhang
+     * its load used, else the declared outer size, else the inner size. O(1) but for a pallet,
+     * O(p): the state tracks no lowest corner, and pallets are deck-first trials of few boxes.
      */
     public Optional<Dimensions> billedDimensions() {
         if (container.isFlatBag()) {
             return placements.isEmpty() ? Optional.empty() : Optional.of(Dimensions.ofTicks(maxX, maxY, maxZ));
+        }
+        if (container.deck().isPresent()) {
+            return Optional.of(PalletOverhang.billedDimensions(container, container.deck().get(),
+                    placements.stream().map(Placement::envelopeBox).toList()));
         }
         return Optional.of(container.outerDimensions().orElse(container.innerDimensions()));
     }

@@ -1,6 +1,7 @@
 package com.packvium.algorithm;
 
 import com.packvium.config.PackingConfig;
+import com.packvium.constraint.VolumeReserve;
 import com.packvium.domain.Container;
 import com.packvium.domain.FlatBag;
 import com.packvium.domain.MadeToMeasure;
@@ -219,14 +220,18 @@ final class ContainerPlanner {
 
     /**
      * A declared container is one solve; a made-to-measure one runs the rung chain and returns
-     * its trial already fabricated.
+     * its trial already fabricated; a pallet's frame packs its deck first.
      */
     private Solved trial(SingleContainerSolver solver, Container container, long sequence, List<ItemInstance> items,
             PackingConfig config, SearchStats stats, Deadline deadline) {
-        if (container.madeToMeasure().isEmpty()) {
-            return new Solved(solver.packOne(container, sequence, items, config, stats, deadline), 1);
+        if (container.madeToMeasure().isPresent()) {
+            return madeToMeasureTrial(solver, container, sequence, items, config, stats, deadline);
         }
-        return madeToMeasureTrial(solver, container, sequence, items, config, stats, deadline);
+        if (container.deck().isPresent() && container.preloaded().isEmpty()) {
+            PalletTrial.Outcome outcome = PalletTrial.run(solver, container, sequence, items, config, stats, deadline);
+            return new Solved(outcome.solution(), outcome.solves());
+        }
+        return new Solved(solver.packOne(container, sequence, items, config, stats, deadline), 1);
     }
 
     /**
@@ -262,7 +267,11 @@ final class ContainerPlanner {
             stopped = one.timeLimitReached();
             last = one;
             if (one.state().placementCount() > 0) {
-                SingleContainerSolution fabricated = fabricated(container, one);
+                SingleContainerSolution fabricated = fabricated(container, one,
+                        FlatBag.extentOf(one.state().placements));
+                if (!keepsReserve(fabricated.state())) {
+                    fabricated = fabricated(container, one, rung);
+                }
                 if (one.state().placementCount() == items.size()) {
                     return new Solved(fabricated, solves);
                 }
@@ -282,11 +291,24 @@ final class ContainerPlanner {
                 chosen.timeLimitReached() || stopped, chosen.dominantLattice()), solves);
     }
 
-    /** A rung trial as the box cut for it: the achieved extent of its placements on the grid. O(p). */
-    private static SingleContainerSolution fabricated(Container declared, SingleContainerSolution one) {
-        Container box = declared.fabricate(FlatBag.extentOf(one.state().placements));
+    /**
+     * A rung trial as the box cut for it: {@code cut} on the machine grid, either the achieved
+     * extent of its placements or the rung itself, which is already on the grid. O(p).
+     */
+    private static SingleContainerSolution fabricated(Container declared, SingleContainerSolution one, Sides cut) {
+        Container box = declared.fabricate(cut);
         return new SingleContainerSolution(one.state().withContainer(box), one.unpacked(), false,
                 one.timeLimitReached(), false);
+    }
+
+    /**
+     * Whether a fabricated box keeps its void-fill reserve. The reserve is a share of the box that
+     * ships, so a box cut tight to its load can break a reserve the rung kept: the trial then cuts
+     * the rung itself, on the grid by construction and solved under its reserve. O(1).
+     */
+    private static boolean keepsReserve(ContainerState state) {
+        Container box = state.container;
+        return box.voidFillReserveRatio() == 0 || state.usedVolume.compareTo(VolumeReserve.usable(box)) <= 0;
     }
 
     private record Trial(SortKey score, SingleContainerSolution solution) {

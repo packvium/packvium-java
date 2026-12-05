@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -24,12 +25,14 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * Runs every shipped example the way its Javadoc tells a reader to, and checks what it prints
  * twice: against the committed Java output, and against what the PHP or Python example of the
- * same name prints in Packvium 1.9.0.
+ * same name prints in Packvium 1.10.0.
  *
  * <p>The comparison is with PHP, the port's model, except where PHP has no such example:
  * {@code execution} continues into operator locks, {@code intelligence} and {@code rebalancing}
  * exist only in Python, and PHP's {@code artifacts} packs another request without a loading order,
- * so those four are compared with the Python output ({@link #REFERENCE}). A file name in CamelCase
+ * so those four are compared with the Python output ({@link #REFERENCE}). Four examples end with
+ * sections the PHP example does not have ({@link #PYTHON_TAIL}): everything before them is held
+ * to PHP's output, and the sections themselves to the end of Python's. A file name in CamelCase
  * is the other example's snake_case name: {@code FixedPlacements.java} is {@code fixed_placements}.
  *
  * <p>An example that still runs but now prints a different answer teaches a different thing, and
@@ -54,9 +57,12 @@ class ExamplesTest {
     private static final Map<String, String> REFERENCE = Map.of("execution", "python", "intelligence", "python",
             "artifacts", "python", "rebalancing", "python");
 
+    /** The examples whose closing sections only the Python example has. */
+    private static final Set<String> PYTHON_TAIL = Set.of("constraints", "fixed_placements", "nested", "shapes");
+
     /** Per example, each Java line that differs from the reference only in naming the language, and that line. */
-    private static final Map<String, Map<String, String>> LANGUAGE_WORDING = Map.of(
-            "execution", Map.ofEntries(
+    private static final Map<String, Map<String, String>> LANGUAGE_WORDING = Map.ofEntries(
+            Map.entry("execution", Map.ofEntries(
                     // This port's text says "plan builder" and "engine" where the reference
                     // says "adapter", and its section 4 speaks for every engine instead of
                     // naming its JavaScript example.
@@ -78,47 +84,49 @@ class ExamplesTest {
                     Map.entry("  JavaScript return a valid answer at or above the objective floor, so their plan",
                             "  and JavaScript are held to a valid answer at or above the objective floor, and"),
                     Map.entry("  for this request can be a different length. Whose packing is better is a",
-                            "  `examples/execution.mjs` prints 1280 bytes here rather than 1877 for that"),
+                            "  `examples/execution.mjs` prints another byte count here for that reason."),
                     Map.entry("  question the plan never answers.",
-                            "  reason. Whose packing is better is a question the plan never answers."),
+                            "  Whose packing is better is a question the plan never answers."),
                     Map.entry("  preserved: true", "  preserved: True"),
                     Map.entry("  the approved plan is untouched: true", "  the approved plan is untouched: True"),
                     Map.entry("  a lock the solve cannot honour -> preserved=false, 1 lock reported back",
-                            "  a lock the solve cannot honour -> preserved=False, 1 lock reported back")),
-            "intelligence", Map.of(
+                            "  a lock the solve cannot honour -> preserved=False, 1 lock reported back"))),
+            Map.entry("intelligence", Map.of(
                     // Thin evidence is an empty Optional where Python returns None.
                     "  minimum_confidence=0.9 -> Optional.empty",
                     "  minimum_confidence=0.9 -> None",
                     "  met. `Optional.empty()` is the whole answer: no low-confidence proposal to weigh.",
-                    "  met. `None` is the whole answer: there is no low-confidence proposal to weigh."),
-            "artifacts", Map.of(
+                    "  met. `None` is the whole answer: there is no low-confidence proposal to weigh.")),
+            Map.entry("fixed_placements", Map.of(
+                    "  the replan keeps it: true", "  the replan keeps it: True")),
+            Map.entry("artifacts", Map.of(
                     "  contains a script or an external resource: false",
-                    "  contains a script or an external resource: False"),
-            "revisions", Map.of(
+                    "  contains a script or an external resource: False")),
+            Map.entry("revisions", Map.of(
                     "  revision 0, parent null",
-                    "  revision 0, parent NULL"),
-            "basic", Map.of(
+                    "  revision 0, parent NULL")),
+            Map.entry("basic", Map.of(
                     "the full result as a plain array is what Serialization.java explores:",
-                    "the full result as a plain array is what serialization.php explores:"),
-            "serialization", Map.of(
+                    "the full result as a plain array is what serialization.php explores:")),
+            Map.entry("serialization", Map.of(
                     // The refusal names its engine, and "Java" is one character longer than "PHP",
                     // so the example's 100-character excerpt ends one character earlier.
                     "  sending one anyway: unsupported_feature: the Java engine does not yet implement"
-                            + " container.pallet_overhang_limit; the req",
+                            + " container.pallet_overhang_limit+axles; t",
                     "  sending one anyway: unsupported_feature: the PHP engine does not yet implement"
-                            + " container.pallet_overhang_limit; the requ",
-                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.9.0.jar",
-                    "the CLI takes exactly the document above:  echo '...' | php bin/packvium"),
-            "errors", Map.of(
+                            + " container.pallet_overhang_limit+axles; th",
+                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.10.0.jar",
+                    "the CLI takes exactly the document above:  echo '...' | php bin/packvium")),
+            Map.entry("errors", Map.of(
                     // The reference names its own language's base exception.
                     "  Both are `IllegalArgumentException`s, so a handler that ends with",
                     "  Both are `InvalidArgumentException`s, so a handler that ends with",
                     "  `catch (IllegalArgumentException e)` still turns them into a 422 -- but neither",
-                    "  `catch (InvalidArgumentException $e)` still turns them into a 422 -- but neither"),
-            "rebalancing", Map.of(
+                    "  `catch (InvalidArgumentException $e)` still turns them into a 422 -- but neither")),
+            Map.entry("rebalancing", Map.of(
                     "  still a valid packing: true", "  still a valid packing: True",
-                    "  pallet#1 30 kg (10 items)  improved: false", "  pallet#1 30 kg (10 items)  improved: False"),
-            "reproducibility", Map.of(
+                    "  pallet#1 30 kg (10 items)  improved: false", "  pallet#1 30 kg (10 items)  improved: False")),
+            Map.entry("reproducibility", Map.of(
                     // Section 1 runs on a simulated clock that moves each time it is read, so
                     // its answers count clock reads. This engine reads the clock where Python
                     // does and prints Python's two lines here; PHP's search reads it a
@@ -126,10 +134,10 @@ class ExamplesTest {
                     "  busy host    medium left out  6  termination time_limit   replay not_guaranteed",
                     "  busy host    large  left out  0  termination complete     replay exact",
                     "  slower host  small  left out 12  termination time_limit   replay not_guaranteed",
-                    "  slower host  medium left out  6  termination time_limit   replay not_guaranteed"),
-            "commerce", Map.of(
+                    "  slower host  medium left out  6  termination time_limit   replay not_guaranteed")),
+            Map.entry("commerce", Map.of(
                     "   nothing matched, so the shipment is allowed with no citation: null",
-                    "   nothing matched, so the shipment is allowed with no citation: NULL"));
+                    "   nothing matched, so the shipment is allowed with no citation: NULL")));
 
     @TestFactory
     Stream<DynamicTest> everyExamplePrintsItsRecordedAnswer() throws IOException {
@@ -159,9 +167,26 @@ class ExamplesTest {
         assertEquals(0, process.exitValue(), example + " failed:\n" + errors.join());
 
         assertEquals(expected(name + ".out"), output, example + " drifted from its recorded output");
+        String worded = inReferenceWording(name, output);
+        if (PYTHON_TAIL.contains(name)) {
+            verifyPythonTail(example, name, worded);
+            return;
+        }
         String reference = REFERENCE.getOrDefault(name, "php");
-        assertEquals(expected(reference + "/" + name + ".out"), inReferenceWording(name, output),
+        assertEquals(expected(reference + "/" + name + ".out"), worded,
                 example + " answers differently from the " + reference + " example");
+    }
+
+    /** PHP's whole output, then sections that end Python's output exactly. */
+    private static void verifyPythonTail(Path example, String name, String worded) throws IOException {
+        String php = expected("php/" + name + ".out");
+        assertEquals(php, worded.substring(0, Math.min(php.length(), worded.length())),
+                example + " answers differently from the php example");
+        String tail = worded.substring(php.length());
+        assertFalse(tail.isEmpty(), example + " no longer prints the sections only Python has");
+        String python = expected("python/" + name + ".out");
+        assertEquals(tail, python.substring(Math.max(0, python.length() - tail.length())),
+                example + " closing sections answer differently from the python example");
     }
 
     private static String inReferenceWording(String name, String output) {

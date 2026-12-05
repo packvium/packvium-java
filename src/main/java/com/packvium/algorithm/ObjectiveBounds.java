@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.PriorityQueue;
 import java.util.function.Function;
 
 /**
@@ -67,20 +68,25 @@ public final class ObjectiveBounds {
     public static final BigInteger MAX_BOUND_VALUE = BigInteger.valueOf(9007199254740991L);
 
     /**
-     * The objectives a bound is stated for, and where each reads the five bounds: the position in
-     * {@link #compute}'s default-order vector of each of the objective's own score keys.
-     * {@code lowest_cost} scores cost ahead of the container count, and the permuted vector is
-     * still a bound. Every other objective gets none.
+     * The objectives a bound is stated for, and where each reads its bounds: the position in
+     * {@link #compute}'s default-order vector of each of the objective's own score keys, or the
+     * one key only that objective ranks by. {@code lowest_cost} scores cost ahead of the container
+     * count, and the permuted vector is still a bound. {@code shipping_cost} and
+     * {@code lowest_landed_cost} get none, because a vector compared against a score that ranks
+     * other quantities means nothing.
      */
-    private static final Map<String, int[]> OBJECTIVE_ORDERS = Map.of(
-            "default", new int[] {0, 1, 2, 3, 4},
-            "lowest_cost", new int[] {0, 2, 1, 3, 4});
+    private static final Map<String, List<KeySource>> OBJECTIVE_ORDERS = Map.of(
+            "default", List.of(at(0), at(1), at(2), at(3), at(4)),
+            "lowest_cost", List.of(at(0), at(2), at(1), at(3), at(4)),
+            "maximum_value", List.of(at(0), Term.VALUE_FORGONE, at(1), at(2), at(3)),
+            "open_dimension_height", List.of(at(0), Term.ACHIEVED_HEIGHT, at(1), at(2), at(3)),
+            "maximum_volume", List.of(Term.UNPACKED_VOLUME_PPM, at(0), at(1), at(2), at(3)));
 
     private static final BigInteger BIG_PPM = BigInteger.valueOf(PPM);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
 
-    /** One instance as the formulas consume it. */
-    public record NormalisedInstance(BigInteger volume, long weight, boolean shrinks) {
+    /** One instance as the formulas consume it; only {@code maximum_value}'s key reads its value. */
+    public record NormalisedInstance(BigInteger volume, long weight, boolean shrinks, long value) {
     }
 
     /** One container type as the formulas consume it. */
@@ -95,7 +101,35 @@ public final class ObjectiveBounds {
             long costMinor) {
     }
 
+    /** Where an objective reads one score key's bound. */
+    private sealed interface KeySource permits Position, Term {
+    }
+
+    /** A position in {@link #compute}'s default-order vector. */
+    private record Position(int index) implements KeySource {
+    }
+
+    /** The one key an objective ranks by and the default does not. */
+    private enum Term implements KeySource {
+        VALUE_FORGONE,
+        ACHIEVED_HEIGHT,
+        UNPACKED_VOLUME_PPM
+    }
+
+    /**
+     * The default vector with the intermediates the objective-only keys reuse rather than
+     * recompute: the ascending volumes, the shrink flag, the floors and the volume capacity
+     * total, empty when unbounded.
+     */
+    private record Evaluation(long[] vector, List<BigInteger> volumes, boolean shrinks, List<BigInteger> areas,
+            Optional<BigInteger> capacity) {
+    }
+
     private ObjectiveBounds() {
+    }
+
+    private static Position at(int index) {
+        return new Position(index);
     }
 
     /**
@@ -137,7 +171,8 @@ public final class ObjectiveBounds {
      * <p>Empty for an objective with no bound, for a request with a {@code made_to_measure}
      * container (the unused-volume key would read the machine maximum while the score reads the
      * fabricated box), and for a request past a declared ceiling. The last withholds the bound and
-     * nothing else: the pack is still answered, as it was before any bound existed. O(c) to refuse,
+     * nothing else: the pack is still answered, as it was before any bound existed. An objective's
+     * own key past the portable ceiling withholds that objective's bound alone. O(c) to refuse,
      * {@link #compute}'s cost otherwise.
      *
      * @param instances every instance the request declares, fixed placements included
@@ -145,21 +180,116 @@ public final class ObjectiveBounds {
      */
     public static Optional<long[]> forRequest(List<ItemInstance> instances, List<Container> containers,
             String objective) {
-        int[] order = OBJECTIVE_ORDERS.get(objective);
-        if (order == null || containers.stream().anyMatch(container -> container.madeToMeasure().isPresent())) {
+        if (!OBJECTIVE_ORDERS.containsKey(objective)
+                || containers.stream().anyMatch(container -> container.madeToMeasure().isPresent())) {
             return Optional.empty();
         }
-        long[] vector;
         try {
-            vector = compute(instances, containers);
+            return Optional.of(objectiveVector(normaliseInstances(instances), normaliseContainers(containers),
+                    objective));
         } catch (BoundOverflowException refused) {
             return Optional.empty();
         }
-        long[] ordered = new long[order.length];
-        for (int position = 0; position < order.length; position++) {
-            ordered[position] = vector[order[position]];
+    }
+
+    /**
+     * The bound in a covered {@code objective}'s score order, from the numbers
+     * {@link #fromNormalised} reads plus each instance's value. Throws
+     * {@link BoundOverflowException} where a ceiling withholds it: the one predicate's, or the
+     * objective's own key's. {@link #fromNormalised}'s cost plus {@code O(n log L0)} for the value
+     * key.
+     */
+    public static long[] objectiveVector(List<NormalisedInstance> instances, List<NormalisedContainer> containers,
+            String objective) {
+        List<KeySource> order = OBJECTIVE_ORDERS.get(objective);
+        if (order == null) {
+            throw new IllegalArgumentException("no bound is stated for objective " + objective);
         }
-        return Optional.of(ordered);
+        Evaluation evaluation = evaluate(instances, containers);
+        long[] ordered = new long[order.size()];
+        for (int index = 0; index < ordered.length; index++) {
+            KeySource source = order.get(index);
+            // The interface is sealed to these two, so anything but a position is a term.
+            ordered[index] = source instanceof Position position
+                    ? evaluation.vector()[position.index()]
+                    : objectiveTerm((Term) source, instances, evaluation);
+        }
+        return ordered;
+    }
+
+    /**
+     * The bound on the one key an objective ranks by. Each is conditional on the keys before it:
+     * the value and height terms hold for every packing that leaves exactly {@code L0} instances
+     * behind, and the volume term leads its objective and holds for every packing. No term sorts;
+     * the value term selects the {@code L0} smallest values with a bounded heap.
+     */
+    private static long objectiveTerm(Term term, List<NormalisedInstance> instances, Evaluation evaluation) {
+        long unpacked = evaluation.vector()[0];
+        return switch (term) {
+            case VALUE_FORGONE -> valueForgoneBound(instances, unpacked);
+            case ACHIEVED_HEIGHT -> achievedHeightBound(evaluation.volumes(), evaluation.shrinks(),
+                    instances.size() - unpacked, evaluation.areas());
+            case UNPACKED_VOLUME_PPM -> unpackedVolumeBound(evaluation.volumes(), evaluation.shrinks(),
+                    evaluation.capacity());
+        };
+    }
+
+    /**
+     * {@code maximum_value}'s second key: whichever {@code unpacked} instances are left behind,
+     * their value is at least that of the {@code unpacked} least valuable. A max-heap keeps the
+     * smallest seen so far. O(n log unpacked) time, O(unpacked) space.
+     */
+    private static long valueForgoneBound(List<NormalisedInstance> instances, long unpacked) {
+        if (unpacked <= 0) {
+            return 0;
+        }
+        PriorityQueue<Long> kept = new PriorityQueue<>(Comparator.reverseOrder());
+        for (NormalisedInstance instance : instances) {
+            kept.add(instance.value());
+            if (kept.size() > unpacked) {
+                kept.poll();
+            }
+        }
+        BigInteger total = BigInteger.ZERO;
+        for (long value : kept) {
+            total = total.add(BigInteger.valueOf(value));
+        }
+        return guardOutput(total, "value forgone");
+    }
+
+    /**
+     * {@code open_dimension_height}'s second key, the summed tops in ticks. A container holding
+     * volume {@code v} on floor {@code A} stands at least {@code v / A} tall, because its
+     * placements are disjoint boxes inside {@code A x top}; summed over the opened containers that
+     * is at least the placed volume over the widest floor, and the placed volume is at least the
+     * {@code placed} smallest. An instance that occupies less than its box breaks the
+     * disjoint-boxes step, so the term is dropped. O(n + c).
+     */
+    private static long achievedHeightBound(List<BigInteger> ascending, boolean shrinks, long placed,
+            List<BigInteger> areas) {
+        BigInteger widest = areas.stream().reduce(BigInteger.ZERO, BigInteger::max);
+        if (shrinks || placed <= 0 || widest.signum() <= 0) {
+            return 0;
+        }
+        return guardOutput(ceilDiv(sum(ascending.subList(0, (int) placed)), widest), "achieved height");
+    }
+
+    /**
+     * {@code maximum_volume}'s first key: the volume no inventory can hold, as the score's own
+     * rounded-up share of the requested volume. The packed volume is at most the summed usable
+     * capacity, so at least the rest is left behind whatever the geometry does. Unlimited
+     * inventory holds everything, and an instance that occupies less than its box stops nominal
+     * volumes summing, so both give 0. The share is at most {@code PPM}. O(n).
+     */
+    private static long unpackedVolumeBound(List<BigInteger> volumes, boolean shrinks, Optional<BigInteger> capacity) {
+        if (shrinks || capacity.isEmpty()) {
+            return 0;
+        }
+        BigInteger requested = sum(volumes);
+        if (requested.compareTo(capacity.get()) <= 0) {
+            return 0;
+        }
+        return ceilDiv(requested.subtract(capacity.get()).multiply(BIG_PPM), requested).longValueExact();
     }
 
     /**
@@ -224,13 +354,22 @@ public final class ObjectiveBounds {
      * @param containers the types the request permits
      */
     public static long[] compute(List<ItemInstance> instances, List<Container> containers) {
+        return fromNormalised(normaliseInstances(instances), normaliseContainers(containers));
+    }
+
+    private static List<NormalisedInstance> normaliseInstances(List<ItemInstance> instances) {
         List<NormalisedInstance> normalisedInstances = new ArrayList<>(instances.size());
         for (ItemInstance instance : instances) {
             normalisedInstances.add(new NormalisedInstance(
                     instance.item().dimensions().volume(),
                     instance.item().weight().ticks(),
-                    occupiesLessThanItsBox(instance.item())));
+                    occupiesLessThanItsBox(instance.item()),
+                    instance.item().value().orElse(0L)));
         }
+        return normalisedInstances;
+    }
+
+    private static List<NormalisedContainer> normaliseContainers(List<Container> containers) {
         List<NormalisedContainer> normalisedContainers = new ArrayList<>(containers.size());
         for (Container container : containers) {
             normalisedContainers.add(new NormalisedContainer(
@@ -243,7 +382,7 @@ public final class ObjectiveBounds {
                     container.quantity(),
                     container.costMinor()));
         }
-        return fromNormalised(normalisedInstances, normalisedContainers);
+        return normalisedContainers;
     }
 
     /**
@@ -254,8 +393,13 @@ public final class ObjectiveBounds {
      * takes {@code shrinks} as given rather than deriving it: whether this engine decides that
      * flag correctly for a {@code convex_hull} is asserted separately, in this engine's own
      * tests, so a port cannot pass the arithmetic check by copying a flag it never computes.
+     * Each instance's value is not read here.
      */
     public static long[] fromNormalised(List<NormalisedInstance> instances, List<NormalisedContainer> containers) {
+        return evaluate(instances, containers).vector();
+    }
+
+    private static Evaluation evaluate(List<NormalisedInstance> instances, List<NormalisedContainer> containers) {
         List<BigInteger> volumes = new ArrayList<>(instances.size());
         List<Long> weights = new ArrayList<>(instances.size());
         boolean shrinks = false;
@@ -285,13 +429,15 @@ public final class ObjectiveBounds {
         BigInteger cost = costBound(containers, opened);
         BigInteger unused = unusedVolumeBound(volumes, shrinks, placed, containers, opened);
         BigInteger height = stackHeightBound(volumes, shrinks, placed, containers, opened);
-        return new long[] {
+        long[] vector = {
             guardOutput(BigInteger.valueOf(unpacked), "unpacked count"),
             guardOutput(BigInteger.valueOf(opened), "container count"),
             guardOutput(cost, "opening cost"),
             guardOutput(unused, "unused volume"),
             guardOutput(height, "stack height"),
         };
+        List<BigInteger> areas = containers.stream().map(NormalisedContainer::baseArea).toList();
+        return new Evaluation(vector, volumes, shrinks, areas, volumeCapacity);
     }
 
     /**

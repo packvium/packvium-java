@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.9.0.jar examples/Revisions.java
+ *     java -cp target/packvium-1.10.0.jar examples/Revisions.java
  * </pre>
  *
  * <p>A plan is approved, and the dock starts loading. Then something changes: a slab is missing
@@ -66,8 +66,11 @@ public final class Revisions {
         for (String axis : List.of("x", "y", "z")) {
             position.put(axis, at(loaded, "position", axis, "value"));
         }
+        // `placement_id` quotes the placement the operator saw on the plan. It must agree with the
+        // fields beside it, so a lock copied from the wrong line is refused, not applied.
         List<Object> events = List.of(
                 Map.of("sequence", 1L, "type", "placement_locked", "placement", Map.of(
+                        "placement_id", at(loaded, "placement_id"),
                         "item_type", "cube", "container_type", "tote", "container_instance", 1L,
                         "position", position, "orientation", at(loaded, "orientation"))),
                 Map.of("sequence", 2L, "type", "item_missing", "item_type", "slab", "quantity", 1L));
@@ -79,6 +82,7 @@ public final class Revisions {
                 at(revision, "approved", "replay", "level"));
         System.out.printf("  slabs still to pack: %s\n", at(revision, "request", "items", 1, "quantity"));
         System.out.printf("  fixed placements:    %d\n", ((List<?>) at(revision, "request", "fixed_placements")).size());
+        System.out.printf("  locked by id:        %s\n", at(loaded, "placement_id"));
         System.out.print("\n");
         System.out.print("  The events are applied to the request, not to the result: one slab fewer, and the\n");
         System.out.print("  cube becomes a fixed placement. The revision names its parent and the artifact it\n");
@@ -119,6 +123,56 @@ public final class Revisions {
         System.out.print("  An edited request no longer equals what its parent's request and its own events\n");
         System.out.print("  produce, and any later revision would stop naming it as a parent. An event that\n");
         System.out.print("  contradicts the request is refused by name rather than applied as a best guess.\n");
+
+        section("5. A box already cut to measure is stocked, not cut again");
+        cutToMeasure(request);
+    }
+
+    /** A lock inside a made-to-measure box: the replan offers that box as stock at its cut size. */
+    private static void cutToMeasure(Map<String, Object> request) {
+        Map<String, Object> cut = Map.of(
+                "units", Map.of("length", "mm"),
+                "configuration", request.get("configuration"),
+                "items", List.of(Map.of("id", "cube", "quantity", 8L, "weight", "100 g",
+                        "dimensions", Map.of("length", "100", "width", "100", "height", "100"))),
+                "containers", List.of(Map.of("id", "machine", "cost_minor", 40L,
+                        "inner_dimensions", Map.of("length", "1510", "width", "1510", "height", "1510"),
+                        "made_to_measure", Map.of(
+                                "minimum", Map.of("length", "60", "width", "60", "height", "60"),
+                                "increment", Map.of("length", "25", "width", "25", "height", "25"),
+                                "outer_allowance", Map.of("length", "3", "width", "3", "height", "3"),
+                                "cost_per_square_metre_minor", 1000L,
+                                "tare_per_square_metre", "500"))));
+        Map<String, Object> cutRoot = PlanRevision.root(cut);
+        Map<String, Object> cutArtifact = approve(cutRoot.get("request"));
+        Object first = at(RequestPacker.pack(cutRoot.get("request")), "containers", 0, "placements", 0);
+        Map<String, Object> position = new LinkedHashMap<>();
+        for (String axis : List.of("x", "y", "z")) {
+            position.put(axis, at(first, "position", axis, "value"));
+        }
+        Map<String, Object> cutRevision = PlanRevision.derive(cutRoot, cutArtifact, List.of(
+                Map.of("sequence", 1L, "type", "placement_locked", "placement", Map.of(
+                        "placement_id", at(first, "placement_id"),
+                        "item_type", "cube", "container_type", "machine", "container_instance", 1L,
+                        "position", position, "orientation", at(first, "orientation")))));
+        Object derived = cutRevision.get("request");
+        System.out.printf("  containers offered:  %s\n", ((List<?>) at(derived, "containers")).stream()
+                .map(container -> String.valueOf(at(container, "id"))).collect(Collectors.joining(", ")));
+        System.out.printf("  the lock now points at %s\n", at(derived, "fixed_placements", 0, "container_type"));
+        for (Object container : (List<?>) RequestPacker.pack(derived).get("containers")) {
+            System.out.printf("  replanned into:      %d cubes in a %s, %s mm a side\n",
+                    ((List<?>) at(container, "placements")).size(), at(container, "container_type"),
+                    at(container, "inner_dimensions", "length", "value"));
+        }
+        System.out.printf("  audit without the artifact: %s\n",
+                codes(PlanRevision.verifyChain(List.of(cutRoot, cutRevision), null)));
+        System.out.printf("  audit with it:              %s\n",
+                codes(PlanRevision.verifyChain(List.of(cutRoot, cutRevision), Arrays.asList(null, cutArtifact))));
+        System.out.print("\n");
+        System.out.print("  A locked cube sits in a box the machine has already cut, so the replan cannot cut\n");
+        System.out.print("  that box again. The derived request offers it as stock, `machine@1#1`, at the cut\n");
+        System.out.print("  size, price and tare, while new boxes are still cut to measure. The cut size is\n");
+        System.out.print("  read from the approved artifact, so checking such a revision needs that artifact.\n");
     }
 
     /** Solve a request and wrap the answer as the artifact the dock works from. */

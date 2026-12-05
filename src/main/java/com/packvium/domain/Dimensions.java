@@ -64,6 +64,7 @@ public record Dimensions(Length length, Length width, Length height) {
                 Length.parse(data.get("height"), unit, rounding));
     }
 
+    /** The box a rotation turns this one into: its permutation, the signs being invisible on a cuboid. */
     public Dimensions rotated(Rotation rotation) {
         return switch (rotation) {
             case LWH -> this;
@@ -72,6 +73,11 @@ public record Dimensions(Length length, Length width, Length height) {
             case WHL -> new Dimensions(width, height, length);
             case HLW -> new Dimensions(height, length, width);
             case HWL -> new Dimensions(height, width, length);
+            default -> {
+                Length[] sides = {length, width, height};
+                yield new Dimensions(sides[rotation.sourceAxis(0)], sides[rotation.sourceAxis(1)],
+                        sides[rotation.sourceAxis(2)]);
+            }
         };
     }
 

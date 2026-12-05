@@ -40,7 +40,7 @@ public final class RequestPacker {
         ExtensionRegistry combined = new ExtensionRegistry(constraints, extensions.itemOrderStrategies(),
                 extensions.solvers(), extensions.candidateScorer(), extensions.containerSelector());
         PackingResult result = new Packer(request.config(), combined).pack(request.items(), request.containers(),
-                request.fixedPlacements());
+                request.fixedPlacements(), request.currency().orElse(null));
         Map<String, Object> encoded = new LinkedHashMap<>(
                 new ResultEncoder(request.outputLengthUnit(), request.outputWeightUnit()).encode(result));
         encoded.put("catalog_versions_used", request.catalogVersionsUsed());

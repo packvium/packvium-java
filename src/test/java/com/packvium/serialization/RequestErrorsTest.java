@@ -330,10 +330,26 @@ class RequestErrorsTest {
 
     @Test
     void whatTheRulesDoNotNameStillArrivesAsARequestError() {
-        // A model rule the schema does not state: an item needs at least one rotation.
+        // A model rule the schema does not state: a hull must enclose some volume.
+        InvalidRequestException error = refusal(data -> {
+            items(data).get(0).put("shape_type", "convex_hull");
+            items(data).get(0).put("hull_vertices", List.of(vertex("0", "0"), vertex("100", "0"), vertex("0", "100"),
+                    vertex("100", "100")));
+        });
+        assertEquals(List.of("invalid_request", "invalid_value", "", "invalid_request: convex hull vertices are coplanar"
+                + " and enclose no volume"), List.of(error.errorCode(), error.reason(), error.field(), error.getMessage()));
+    }
+
+    @Test
+    void anEmptyRotationListIsRefusedAtItsPointer() {
         InvalidRequestException error = refusal(item("allowed_rotations", List.of()));
-        assertEquals(List.of("invalid_request", "invalid_value", ""),
-                List.of(error.errorCode(), error.reason(), error.field()));
+        assertEquals(List.of("invalid_value", "/items/0/allowed_rotations",
+                "invalid_request: /items/0/allowed_rotations: must allow at least one rotation after keep_upright"),
+                List.of(error.reason(), error.field(), error.getMessage()));
+    }
+
+    private static Map<String, Object> vertex(String x, String y) {
+        return Map.of("x", x, "y", y, "z", "0");
     }
 
     @Test

@@ -11,7 +11,6 @@ import java.util.Set;
 final class Spec {
     /** The six axis-aligned exit directions a placement could be slid out through. */
     static final List<String> EXIT_DIRECTIONS = List.of("+x", "-x", "+y", "-y", "+z", "-z");
-    private static final List<String> UPRIGHT_ROTATIONS = List.of("LWH", "WLH");
 
     private Spec() {
     }
@@ -25,10 +24,10 @@ final class Spec {
             boolean keepUpright = Json.flag(raw, "keep_upright", false, where);
             boolean stackable = Json.flag(raw, "stackable", true, where);
             boolean mustBeOnFloor = Json.flag(raw, "must_be_on_floor", false, where);
-            Object rotations = Json.get(raw, "allowed_rotations");
-            List<?> allowed = rotations == null
-                    ? (keepUpright ? UPRIGHT_ROTATIONS : Geometry.ORIENTATIONS)
-                    : Json.items(rotations, "allowed_rotations");
+            List<?> allowed = allowedRotations(raw, keepUpright);
+            if (allowed.isEmpty()) {
+                throw MalformedResult.contract(where + ".allowed_rotations must allow at least one rotation after keep_upright");
+            }
             Object id = Json.at(raw, "id");
             Object ratio = Json.get(raw, "compression_ratio");
             Object accepted = Json.get(raw, "accepts_stacking_groups");
@@ -62,16 +61,55 @@ final class Spec {
         return items;
     }
 
+    /** A pallet's deck inside its solving frame, or null without an overhang limit. */
+    private static ContainerSpec.Deck deck(List<BigInteger> declared, Object limit, String unit) {
+        if (limit == null) {
+            return null;
+        }
+        return new ContainerSpec.Deck(Units.toTicks(Json.at(limit, "length"), unit, Units.LENGTH),
+                Units.toTicks(Json.at(limit, "width"), unit, Units.LENGTH), declared.get(0), declared.get(1));
+    }
+
+    /** A gusseted bag's side gusset depth in ticks, else 0. */
+    private static BigInteger sideGusset(Object boundary, String unit) {
+        if (boundary == null || Json.get(boundary, "side_gusset_depth") == null) {
+            return BigInteger.ZERO;
+        }
+        return Units.toTicks(Json.at(boundary, "side_gusset_depth"), unit, Units.LENGTH);
+    }
+
+    /**
+     * The codes an item may be placed in: its list, or the six legacy codes, narrowed to the
+     * upright ones under {@code keep_upright}. A signed code counts only on a hull -- the engines
+     * refuse it anywhere else -- so a box placed in one reads as a forbidden rotation.
+     */
+    private static List<?> allowedRotations(Object raw, boolean keepUpright) {
+        Object listed = Json.get(raw, "allowed_rotations");
+        List<?> rotations = listed == null ? Geometry.BOX_ROTATIONS : Json.items(listed, "allowed_rotations");
+        if (!Json.isText(Json.get(raw, "shape_type"), "convex_hull")) {
+            rotations = within(rotations, Geometry.BOX_ROTATIONS);
+        }
+        return keepUpright ? within(rotations, Geometry.UPRIGHT_ROTATIONS) : rotations;
+    }
+
+    private static List<?> within(List<?> rotations, List<String> codes) {
+        return rotations.stream().filter(code -> codes.stream().anyMatch(known -> Json.equals(known, code))).toList();
+    }
+
     static Ordered<ContainerSpec> containers(Object request, String unit) {
         Ordered<ContainerSpec> containers = new Ordered<>();
         for (Object raw : Json.items(Json.at(request, "containers"), "request.containers")) {
             Object id = Json.at(raw, "id");
             Object outer = Json.get(raw, "outer_dimensions");
             Object machine = Json.get(raw, "made_to_measure");
-            boolean flatBag = Json.get(raw, "deformable_boundary") != null;
+            Object boundary = Json.get(raw, "deformable_boundary");
+            boolean flatBag = boundary != null;
+            List<BigInteger> declared = Units.dimensions(Json.at(raw, "inner_dimensions"), unit);
+            ContainerSpec.Deck deck = deck(declared, Json.get(raw, "pallet_overhang_limit"), unit);
             ContainerSpec spec = new ContainerSpec(
                     id,
-                    Units.dimensions(Json.at(raw, "inner_dimensions"), unit),
+                    deck == null ? declared : List.of(declared.get(0).add(deck.x().multiply(Exact.TWO)),
+                            declared.get(1).add(deck.y().multiply(Exact.TWO)), declared.get(2)),
                     outer == null ? null : Units.dimensions(outer, unit),
                     Json.integer(Json.get(raw, "cost_minor", 0L), "cost_minor"),
                     measured(raw, "max_payload", "g", Units.WEIGHT),
@@ -87,8 +125,10 @@ final class Spec {
                     Json.get(raw, "rate_table"),
                     accessDirections(raw),
                     flatBag,
-                    flatBag || machine != null,
-                    machine == null ? null : machine(machine, unit));
+                    sideGusset(boundary, unit),
+                    flatBag || machine != null || deck != null,
+                    machine == null ? null : machine(machine, unit),
+                    deck);
             containers.set(id, spec);
         }
         return containers;

@@ -30,7 +30,9 @@ The realistic risks are therefore about untrusted **input**:
   from untrusted callers, set `time_limit_ms` and an `effort_budget`, cap item quantities and
   container inventory, and run the call where you can bound memory. The deadline is honoured
   by the search, and under an effort budget it stays the request's fuse, but a single enormous
-  request can still allocate a lot before the first check.
+  request can still allocate a lot before the first check. A nested beam multiplies the work:
+  `new NestedPacker(K)` runs up to K x (T + 1) packs per level for T containers on offer, so do
+  not let an untrusted caller choose K.
 - **Integer magnitude.** Dimensions and weights become exact integer ticks (16 000 per
   millimetre). A length past 2^53 - 1 ticks, a box past 10^30 cubic ticks, a weight past
   2^63 - 1 ticks and a request whose total weight passes 2^63 - 1 are refused at their JSON

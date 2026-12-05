@@ -2,6 +2,7 @@ package com.packvium.serialization;
 
 import com.packvium.support.JsonValue;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,13 +22,9 @@ public record UnsupportedFields(
         List<String> container,
         List<String> shapeTypes) {
 
-    /**
-     * What this engine still refuses. {@code pallet_overhang_limit} was reserved in the schema at
-     * the 1.1.0 contract freeze and is refused until an engine implements it from a request: a
-     * field a caller can set and the solver ignores is worse than a refusal.
-     */
+    /** What this engine still refuses: every public field is implemented. */
     public static final UnsupportedFields CURRENT = new UnsupportedFields(
-            List.of(), List.of(), List.of(), List.of("pallet_overhang_limit"), List.of());
+            List.of(), List.of(), List.of(), List.of(), List.of());
 
     public UnsupportedFields {
         request = List.copyOf(request);
@@ -52,6 +49,7 @@ public record UnsupportedFields(
         collect(request.get("containers"), "container", container, found);
         collectShapeTypes(request.get("items"), found);
         found.addAll(madeToMeasureCombinations(request));
+        found.addAll(palletOverhangCombinations(request));
         if (found.isEmpty()) {
             return;
         }
@@ -60,9 +58,10 @@ public record UnsupportedFields(
     }
 
     /**
-     * The made-to-measure combinations 1.6 refuses: each reads
-     * a container dimension or position the fabricated box does not keep. Checked on the raw
-     * request, before any request error. O(containers + fixed placements).
+     * The made-to-measure combinations still refused: each reads a container dimension or position
+     * the fabricated box does not keep. A void-fill reserve is no longer one of them: the box is
+     * cut larger instead. Checked on the raw request, before any request error.
+     * O(containers + fixed placements).
      */
     static Set<String> madeToMeasureCombinations(Map<?, ?> request) {
         Set<String> found = new TreeSet<>();
@@ -81,10 +80,6 @@ public record UnsupportedFields(
                 if (container.get("obstacles") instanceof List<?> obstacles && !obstacles.isEmpty()) {
                     found.add("container.made_to_measure+obstacles");
                 }
-                Object reserve = container.get("void_fill_reserve_ratio");
-                if (JsonValue.isNumber(reserve) && ((Number) reserve).doubleValue() > 0) {
-                    found.add("container.made_to_measure+void_fill_reserve_ratio");
-                }
             }
         }
         if (!measured.isEmpty() && request.get("fixed_placements") instanceof List<?> fixed) {
@@ -95,6 +90,45 @@ public record UnsupportedFields(
                     break;
                 }
             }
+        }
+        return found;
+    }
+
+    /**
+     * The combinations a pallet with an overhang limit refuses. Obstacles and axles are positioned
+     * in the declared frame the widened frame moves; doors and route corridors would need a wall
+     * the overhang crosses; a reserve is a share of a volume the limit leaves undefined; a
+     * made-to-measure box has no deck. A flat bag is refused beside it as a request error
+     * instead, with every other wall-anchored field. O(items + containers).
+     */
+    static Set<String> palletOverhangCombinations(Map<?, ?> request) {
+        Set<String> found = new TreeSet<>();
+        boolean pallets = false;
+        if (request.get("containers") instanceof List<?> containers) {
+            for (Object entry : containers) {
+                if (!(entry instanceof Map<?, ?> container) || container.get("pallet_overhang_limit") == null) {
+                    continue;
+                }
+                pallets = true;
+                Object reserve = container.get("void_fill_reserve_ratio");
+                Map<String, Boolean> present = new LinkedHashMap<>();
+                present.put("access_directions",
+                        container.get("access_directions") instanceof List<?> doors && !doors.isEmpty());
+                present.put("axles", container.get("axles") != null);
+                present.put("made_to_measure", container.get("made_to_measure") != null);
+                present.put("obstacles", container.get("obstacles") instanceof List<?> obstacles && !obstacles.isEmpty());
+                present.put("void_fill_reserve_ratio",
+                        JsonValue.isNumber(reserve) && ((Number) reserve).doubleValue() > 0);
+                present.forEach((name, set) -> {
+                    if (set) {
+                        found.add("container.pallet_overhang_limit+" + name);
+                    }
+                });
+            }
+        }
+        if (pallets && request.get("items") instanceof List<?> items && items.stream()
+                .anyMatch(item -> item instanceof Map<?, ?> object && object.get("stop_index") != null)) {
+            found.add("container.pallet_overhang_limit+item.stop_index");
         }
         return found;
     }
