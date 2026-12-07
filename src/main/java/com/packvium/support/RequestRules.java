@@ -1,6 +1,7 @@
 package com.packvium.support;
 
 import com.packvium.domain.FlatBag;
+import com.packvium.domain.HullShape;
 import com.packvium.domain.MadeToMeasure;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.Sides;
@@ -11,6 +12,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -198,11 +200,22 @@ public final class RequestRules {
         }
         optionalOneOf(item, "ground_contact_rule", where, GROUND_CONTACT_RULES);
         optionalOneOf(item, "shape_type", where, SHAPE_TYPES);
+        Object vertices = item.get("hull_vertices");
+        if (vertices != null) {
+            hullVertexCount(vertices, where + "/hull_vertices");
+        }
         for (String name : ITEM_BOOLEANS) {
             optionalBoolean(item, name, where);
         }
         if (listed != null && !keepsARotation((List<?>) listed, Boolean.TRUE.equals(item.get("keep_upright")))) {
             throw refuse("invalid_value", where + "/allowed_rotations", "must allow at least one rotation after keep_upright");
+        }
+    }
+
+    /** Only the count: the cap exists so no per-vertex work runs on an oversized hull. O(1). */
+    private static void hullVertexCount(Object raw, String field) {
+        if (listAt(raw, field).size() > HullShape.MAXIMUM_VERTICES) {
+            throw refuse("above_maximum", field, "must have at most " + HullShape.MAXIMUM_VERTICES + " vertices");
         }
     }
 
@@ -366,8 +379,8 @@ public final class RequestRules {
     }
 
     /**
-     * The bag's own shape top to bottom -- kind, unknown keys, the gusset -- then every container
-     * field a bag refuses, in order.
+     * The bag's own shape top to bottom -- kind, unknown keys, the gussets, the orientation -- then
+     * every container field a bag refuses, in order.
      */
     private static void deformableBoundary(Map<?, ?> container, Object raw, String where, String unit) {
         String field = where + "/deformable_boundary";
@@ -375,10 +388,9 @@ public final class RequestRules {
         Object kind = required(boundary, "kind", field);
         oneOf(kind, field + "/kind", FlatBag.KINDS);
         boolean gusseted = FlatBag.GUSSETED_BAG.equals(kind);
-        knownFields(boundary, field, gusseted ? List.of("kind", "side_gusset_depth") : List.of("kind"));
+        knownFields(boundary, field, gusseted ? FlatBag.GUSSETED_BAG_FIELDS : List.of("kind"));
         if (gusseted) {
-            sideGussetDepth(container, required(boundary, "side_gusset_depth", field), field + "/side_gusset_depth",
-                    unit);
+            gussetedBag(container, boundary, field, unit);
         }
         for (String name : BAG_EXCLUSIONS) {
             if (setBesideABag(name, container.get(name))) {
@@ -387,15 +399,44 @@ public final class RequestRules {
         }
     }
 
-    /** A length, positive once read in ticks, and no deeper than the bag's inner width. O(1). */
-    private static void sideGussetDepth(Map<?, ?> container, Object value, String field, String unit) {
+    /**
+     * The side gusset, then the bottom one, each a positive length within its fold; with neither,
+     * the side gusset is reported missing as in 1.10. Then the orientation, and a standing bag's
+     * bottom gusset. O(1).
+     */
+    private static void gussetedBag(Map<?, ?> container, Map<?, ?> boundary, String field, String unit) {
+        Object side = boundary.get("side_gusset_depth");
+        Object bottom = boundary.get("bottom_gusset_depth");
+        if (side == null && bottom == null) {
+            required(boundary, "side_gusset_depth", field);
+        }
+        long[] inner = sideTicks(container.get("inner_dimensions"), unit);
+        if (side != null) {
+            gussetDepth(side, field + "/side_gusset_depth", inner[1], "exceeds inner_dimensions width", unit);
+        }
+        if (bottom != null) {
+            gussetDepth(bottom, field + "/bottom_gusset_depth", 2 * inner[0], "exceeds twice inner_dimensions length",
+                    unit);
+        }
+        Object orientation = boundary.get("orientation");
+        if (orientation == null) {
+            return;
+        }
+        oneOf(orientation, field + "/orientation", FlatBag.ORIENTATIONS);
+        if (FlatBag.STANDING.equals(orientation) && bottom == null) {
+            throw refuse("missing_field", field + "/bottom_gusset_depth", "is required when orientation is standing");
+        }
+    }
+
+    /** A length, positive once read in ticks, and no deeper than its fold allows. O(1). */
+    private static void gussetDepth(Object value, String field, long deepest, String tooDeep, String unit) {
         measure(value, field, Kind.LENGTH, unit);
         long depth = MeasureReading.ticks(value, Kind.LENGTH, unit);
         if (depth == 0) {
             throw refuse("invalid_value", field, "must be positive");
         }
-        if (depth > sideTicks(container.get("inner_dimensions"), unit)[1]) {
-            throw refuse("invalid_value", field, "exceeds inner_dimensions width");
+        if (depth > deepest) {
+            throw refuse("invalid_value", field, tooDeep);
         }
     }
 
@@ -605,6 +646,37 @@ public final class RequestRules {
         Object declared = table.get("currency");
         if (declared != null) {
             rateTableCurrency(declared, where + "/currency", currency);
+        }
+        Object prices = table.get("prices_minor");
+        List<Long> admitted = new ArrayList<>();
+        if (prices != null) {
+            for (Object price : (List<?>) prices) {
+                admitted.add(wholeOrZero(price));
+            }
+        }
+        rateTableCeiling(admitted, wholeOrZero(table.get("minimum_charge_minor")),
+                wholeOrZero(table.get("fuel_surcharge_permille")), where);
+    }
+
+    /**
+     * The dearest bracket's landed cost, fuel surcharge included, against 2^53 - 1: {@code base =
+     * max(dearest price, minimum charge)}, {@code landed = base + ceil(base * permille / 1000)},
+     * over unbounded integers because the product of two values near 2^53 passes a {@code long}.
+     * The same arithmetic as {@link com.packvium.domain.RateTable}'s charge, so no bracket the
+     * table can bill passes it. A table with no prices is left to the rules that refuse it. Shared
+     * with the object path. O(p) for p prices.
+     */
+    public static void rateTableCeiling(List<Long> prices, long minimumCharge, long surchargePermille, String where) {
+        if (prices.isEmpty()) {
+            return;
+        }
+        BigInteger base = BigInteger.valueOf(Math.max(Collections.max(prices), minimumCharge));
+        BigInteger thousand = BigInteger.valueOf(1000);
+        BigInteger surcharge = base.multiply(BigInteger.valueOf(surchargePermille)).add(thousand.subtract(BigInteger.ONE))
+                .divide(thousand);
+        if (base.add(surcharge).compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
+            throw refuse("above_maximum", where, "must price its top bracket at most "
+                    + CanonicalJson.MAX_EXACT_MAGNITUDE + " minor units with the fuel surcharge");
         }
     }
 

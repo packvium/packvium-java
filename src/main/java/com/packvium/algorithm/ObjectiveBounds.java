@@ -1,5 +1,6 @@
 package com.packvium.algorithm;
 
+import com.packvium.config.PackingConfig;
 import com.packvium.constraint.VolumeReserve;
 import com.packvium.domain.Container;
 import com.packvium.domain.Item;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -72,15 +74,20 @@ public final class ObjectiveBounds {
      * {@link #compute}'s default-order vector of each of the objective's own score keys, or the
      * one key only that objective ranks by. {@code lowest_cost} scores cost ahead of the container
      * count, and the permuted vector is still a bound. {@code shipping_cost} and
-     * {@code lowest_landed_cost} get none, because a vector compared against a score that ranks
-     * other quantities means nothing.
+     * {@code lowest_landed_cost} rank what a carrier bills second, which needs the configuration's
+     * dimensional-weight divisor and units as well as the request.
      */
     private static final Map<String, List<KeySource>> OBJECTIVE_ORDERS = Map.of(
             "default", List.of(at(0), at(1), at(2), at(3), at(4)),
             "lowest_cost", List.of(at(0), at(2), at(1), at(3), at(4)),
             "maximum_value", List.of(at(0), Term.VALUE_FORGONE, at(1), at(2), at(3)),
             "open_dimension_height", List.of(at(0), Term.ACHIEVED_HEIGHT, at(1), at(2), at(3)),
-            "maximum_volume", List.of(Term.UNPACKED_VOLUME_PPM, at(0), at(1), at(2), at(3)));
+            "maximum_volume", List.of(Term.UNPACKED_VOLUME_PPM, at(0), at(1), at(2), at(3)),
+            "shipping_cost", List.of(at(0), Term.BILLED_WEIGHT, at(1), at(3), at(4)),
+            BilledBounds.LANDED, List.of(at(0), Term.LANDED_CHARGE, at(1), at(3), at(4)));
+
+    /** The objectives whose own key is what a carrier bills. */
+    private static final Set<String> BILLED_OBJECTIVES = Set.of("shipping_cost", BilledBounds.LANDED);
 
     private static final BigInteger BIG_PPM = BigInteger.valueOf(PPM);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
@@ -113,16 +120,18 @@ public final class ObjectiveBounds {
     private enum Term implements KeySource {
         VALUE_FORGONE,
         ACHIEVED_HEIGHT,
-        UNPACKED_VOLUME_PPM
+        UNPACKED_VOLUME_PPM,
+        BILLED_WEIGHT,
+        LANDED_CHARGE
     }
 
     /**
      * The default vector with the intermediates the objective-only keys reuse rather than
-     * recompute: the ascending volumes, the shrink flag, the floors and the volume capacity
-     * total, empty when unbounded.
+     * recompute: the ascending volumes and weights, the shrink flag, the floors and the volume
+     * capacity total, empty when unbounded.
      */
-    private record Evaluation(long[] vector, List<BigInteger> volumes, boolean shrinks, List<BigInteger> areas,
-            Optional<BigInteger> capacity) {
+    private record Evaluation(long[] vector, List<BigInteger> volumes, List<Long> weights, boolean shrinks,
+            List<BigInteger> areas, Optional<BigInteger> capacity) {
     }
 
     private ObjectiveBounds() {
@@ -156,7 +165,7 @@ public final class ObjectiveBounds {
     }
 
     /** Refuse a result before PHP or JavaScript can round it on a binding boundary. */
-    private static long guardOutput(BigInteger value, String quantity) {
+    static long guardOutput(BigInteger value, String quantity) {
         if (value.compareTo(MAX_BOUND_VALUE) > 0) {
             throw new BoundOverflowException(
                     quantity + " bound is " + value + ", above the " + MAX_BOUND_VALUE
@@ -166,9 +175,24 @@ public final class ObjectiveBounds {
     }
 
     /**
+     * The request's bound in {@code objective}'s own score order, without a configuration: a billed
+     * objective's bound needs one, so it is withheld here. See
+     * {@link #forRequest(List, List, String, PackingConfig)}.
+     *
+     * @param instances every instance the request declares, fixed placements included
+     * @param containers every type the request may open
+     */
+    public static Optional<long[]> forRequest(List<ItemInstance> instances, List<Container> containers,
+            String objective) {
+        return forRequest(instances, containers, objective, Optional.empty());
+    }
+
+    /**
      * The request's bound in {@code objective}'s own score order, or empty where none is stated.
      *
-     * <p>Empty for an objective with no bound, for a request with a {@code made_to_measure}
+     * <p>Empty for an objective with no bound, for a billed objective without a dimensional-weight
+     * divisor or whose inventory cannot carry, at a price it lists, a packing that attains the
+     * unpacked-count bound, for a request with a {@code made_to_measure}
      * container (the unused-volume key would read the machine maximum while the score reads the
      * fabricated box), and for a request past a declared ceiling. The last withholds the bound and
      * nothing else: the pack is still answered, as it was before any bound existed. An objective's
@@ -177,17 +201,27 @@ public final class ObjectiveBounds {
      *
      * @param instances every instance the request declares, fixed placements included
      * @param containers every type the request may open
+     * @param config the configuration the billed objectives read their divisor and units from
      */
     public static Optional<long[]> forRequest(List<ItemInstance> instances, List<Container> containers,
-            String objective) {
+            String objective, PackingConfig config) {
+        return forRequest(instances, containers, objective, Optional.of(config));
+    }
+
+    private static Optional<long[]> forRequest(List<ItemInstance> instances, List<Container> containers,
+            String objective, Optional<PackingConfig> config) {
         if (!OBJECTIVE_ORDERS.containsKey(objective)
                 || containers.stream().anyMatch(container -> container.madeToMeasure().isPresent())) {
             return Optional.empty();
         }
         try {
+            List<Billing> billings = BILLED_OBJECTIVES.contains(objective)
+                    ? BilledBounds.billingFor(containers, config.orElseThrow(() -> new BoundWithheldException(
+                            "a billed objective needs configuration.dimensional_weight_divisor")))
+                    : List.of();
             return Optional.of(objectiveVector(normaliseInstances(instances), normaliseContainers(containers),
-                    objective));
-        } catch (BoundOverflowException refused) {
+                    objective, billings));
+        } catch (BoundOverflowException | BoundWithheldException withheld) {
             return Optional.empty();
         }
     }
@@ -197,10 +231,22 @@ public final class ObjectiveBounds {
      * {@link #fromNormalised} reads plus each instance's value. Throws
      * {@link BoundOverflowException} where a ceiling withholds it: the one predicate's, or the
      * objective's own key's. {@link #fromNormalised}'s cost plus {@code O(n log L0)} for the value
-     * key.
+     * key. A billed objective has no billing here, so its bound is withheld with
+     * {@link BoundWithheldException} whenever a container must be opened.
      */
     public static long[] objectiveVector(List<NormalisedInstance> instances, List<NormalisedContainer> containers,
             String objective) {
+        return objectiveVector(instances, containers, objective, List.of());
+    }
+
+    /**
+     * The same bound, with what a carrier can bill each type, in the order of {@code containers}.
+     * Throws {@link BoundWithheldException} where a billed objective has no priceable answer to
+     * bound. The billed keys add {@code O(n + c b log n + c b log(c b))} for {@code b} brackets per
+     * type.
+     */
+    public static long[] objectiveVector(List<NormalisedInstance> instances, List<NormalisedContainer> containers,
+            String objective, List<Billing> billings) {
         List<KeySource> order = OBJECTIVE_ORDERS.get(objective);
         if (order == null) {
             throw new IllegalArgumentException("no bound is stated for objective " + objective);
@@ -212,7 +258,7 @@ public final class ObjectiveBounds {
             // The interface is sealed to these two, so anything but a position is a term.
             ordered[index] = source instanceof Position position
                     ? evaluation.vector()[position.index()]
-                    : objectiveTerm((Term) source, instances, evaluation);
+                    : objectiveTerm((Term) source, instances, containers, billings, evaluation);
         }
         return ordered;
     }
@@ -223,14 +269,20 @@ public final class ObjectiveBounds {
      * behind, and the volume term leads its objective and holds for every packing. No term sorts;
      * the value term selects the {@code L0} smallest values with a bounded heap.
      */
-    private static long objectiveTerm(Term term, List<NormalisedInstance> instances, Evaluation evaluation) {
+    private static long objectiveTerm(Term term, List<NormalisedInstance> instances,
+            List<NormalisedContainer> containers, List<Billing> billings, Evaluation evaluation) {
         long unpacked = evaluation.vector()[0];
+        long opened = evaluation.vector()[1];
         return switch (term) {
             case VALUE_FORGONE -> valueForgoneBound(instances, unpacked);
             case ACHIEVED_HEIGHT -> achievedHeightBound(evaluation.volumes(), evaluation.shrinks(),
                     instances.size() - unpacked, evaluation.areas());
             case UNPACKED_VOLUME_PPM -> unpackedVolumeBound(evaluation.volumes(), evaluation.shrinks(),
                     evaluation.capacity());
+            case BILLED_WEIGHT -> BilledBounds.billedWeightBound(evaluation.weights(), billings,
+                    containers.stream().map(NormalisedContainer::quantity).toList(), unpacked, opened);
+            case LANDED_CHARGE -> BilledBounds.landedChargeBound(evaluation.weights(), evaluation.volumes(),
+                    evaluation.shrinks(), billings, containers, unpacked, opened);
         };
     }
 
@@ -437,7 +489,7 @@ public final class ObjectiveBounds {
             guardOutput(height, "stack height"),
         };
         List<BigInteger> areas = containers.stream().map(NormalisedContainer::baseArea).toList();
-        return new Evaluation(vector, volumes, shrinks, areas, volumeCapacity);
+        return new Evaluation(vector, volumes, weights, shrinks, areas, volumeCapacity);
     }
 
     /**

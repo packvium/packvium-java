@@ -35,6 +35,42 @@ class RatingTest {
         assertEquals(427992724430L, breakdown.totalMinor());
     }
 
+    /** Every amount is held to 2^53 - 1, in report order, and refused with its exact value. */
+    @Test
+    void aQuoteAmountPastTheMoneyCeilingIsRefusedExactly() {
+        long ceiling = 9007199254740991L;
+        CarrierRegistry vast = new CarrierRegistry();
+        vast.publish("a", "g", 0, 1, Map.of("z", ceiling), 0, 0, Map.of());
+        assertRefused("quote amount 81129638414606663681390495663 is above 9007199254740991 and cannot be"
+                + " represented exactly", vast, new RatingRequest("z", ceiling, 1));
+        assertRefused("quote amount 9007199254740992 is above 9007199254740991 and cannot be represented exactly",
+                minimumOnly(ceiling + 1, 0, Map.of()), new RatingRequest("z", 1, 1));
+        assertRefused("quote amount 12000000000000000 is above 9007199254740991 and cannot be represented exactly",
+                minimumOnly(6000000000000000L, 2000, Map.of()), new RatingRequest("z", 1, 1));
+        assertRefused("quote amount 12000000000000000 is above 9007199254740991 and cannot be represented exactly",
+                minimumOnly(6000000000000000L, 0, Map.of("liftgate", AccessorialCharge.permille("liftgate", 2000))),
+                new RatingRequest("z", 1, 1, List.of("liftgate")));
+        assertRefused("quote amount 9600000000000000 is above 9007199254740991 and cannot be represented exactly",
+                minimumOnly(4800000000000000L, 1000, Map.of()), new RatingRequest("z", 1, 1));
+        RateBreakdown atTheCeiling = minimumOnly(ceiling, 0, Map.of())
+                .rateWithVersion("a", "g", 1, new RatingRequest("z", 1, 1));
+        assertEquals(ceiling, atTheCeiling.baseChargeMinor());
+        assertEquals(ceiling, atTheCeiling.totalMinor());
+    }
+
+    private static CarrierRegistry minimumOnly(long minimumCharge, long fuelPermille,
+            Map<String, AccessorialCharge> accessorials) {
+        CarrierRegistry carriers = new CarrierRegistry();
+        carriers.publish("a", "g", 0, 5000, Map.of("z", 1L), minimumCharge, fuelPermille, accessorials);
+        return carriers;
+    }
+
+    private static void assertRefused(String message, CarrierRegistry carriers, RatingRequest request) {
+        CommerceInputException refused = assertThrows(CommerceInputException.class,
+                () -> carriers.rateWithVersion("a", "g", 1, request));
+        assertEquals(message, refused.getMessage());
+    }
+
     @Test
     void appliesTheMinimumChargeFloor() {
         CarrierRegistry carriers = new CarrierRegistry();

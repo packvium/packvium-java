@@ -11,9 +11,10 @@ import java.util.regex.Pattern;
  * The PHP value semantics the PHP engine's policy parsing exposes on the wire.
  *
  * <p>PHP decodes a JSON list and a JSON object into one array type, so a list is accepted where
- * an object belongs and its indices count as keys; sorted key lists in messages use PHP's
- * standard comparison, where two numeric strings compare as numbers. Reproducing both here
- * keeps this engine refusing -- and ordering -- what PHP does.
+ * an object belongs and its indices count as keys. Reproducing that here keeps this engine
+ * refusing what PHP does. Key lists in messages are sorted in code-point order, as Python sorts
+ * them, so a message never depends on the language; {@link #compare} and {@link #sorted} keep
+ * PHP's own comparison, where two numeric strings compare as numbers, for callers that ask for it.
  */
 public final class PhpValues {
     private static final Pattern NUMERIC = Pattern.compile(

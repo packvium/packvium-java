@@ -56,6 +56,38 @@ final class MeasureParser {
         return signed(RationalParser.parse(integer(value, quantity)), unitMultiplier, rounding);
     }
 
+    /**
+     * The tick count {@link #ticks} overflowed on, over unbounded integers. Only for a value
+     * {@link #ticks} refused as out of range, which has already passed every other rule.
+     * O(digits^2).
+     */
+    BigInteger exactTicks(Object value, String defaultUnit, Rounding rounding) {
+        if (value instanceof Map<?, ?> object) {
+            Object unit = object.get("unit");
+            return exactAmount(object.get("value"), unit == null ? defaultUnit : text(unit), rounding);
+        }
+        if (value instanceof String written) {
+            Matcher match = withUnit.matcher(Text.trim(written));
+            if (match.matches()) {
+                return exactText(Text.trim(match.group(1)), match.group(2), rounding);
+            }
+            return exactText(written, defaultUnit, rounding);
+        }
+        return exactAmount(value, defaultUnit, rounding);
+    }
+
+    private BigInteger exactAmount(Object amount, String unit, Rounding rounding) {
+        BigInteger whole = JsonValue.wholeNumber(amount);
+        if (whole != null) {
+            return whole.multiply(BigInteger.valueOf(multiplier.applyAsLong(unit)));
+        }
+        return exactText(text(amount), unit, rounding);
+    }
+
+    private BigInteger exactText(String value, String unit, Rounding rounding) {
+        return RationalParser.exactScaled(value, multiplier.applyAsLong(unit), rounding).magnitude();
+    }
+
     /** A boolean is a number to some JSON readers, but never a measure anyone wrote. */
     private static ObjectRefusal notAMeasure() {
         return new ObjectRefusal("wrong_type", "a boolean is not a measure");

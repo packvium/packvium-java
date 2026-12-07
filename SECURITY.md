@@ -32,11 +32,16 @@ The realistic risks are therefore about untrusted **input**:
   by the search, and under an effort budget it stays the request's fuse, but a single enormous
   request can still allocate a lot before the first check. A nested beam multiplies the work:
   `new NestedPacker(K)` runs up to K x (T + 1) packs per level for T containers on offer, so do
-  not let an untrusted caller choose K.
+  not let an untrusted caller choose K. A convex hull holds at most 32 vertices, refused before
+  any vertex is read, so checking one stays bounded.
 - **Integer magnitude.** Dimensions and weights become exact integer ticks (16 000 per
   millimetre). A length past 2^53 - 1 ticks, a box past 10^30 cubic ticks, a weight past
   2^63 - 1 ticks and a request whose total weight passes 2^63 - 1 are refused at their JSON
   Pointer rather than allowed to overflow; areas and volumes past 64 bits are computed exactly.
+  Money is held to 2^53 - 1 minor units: a rate table, a quote amount or a box cut to measure
+  priced past it is refused, never wrapped. A measure written as a string is read by one grammar,
+  without exponents and only to its 64th significant digit, so a long one is refused in time
+  linear in its length. A bare JSON number is read in full, so cap the size of a request.
   Large values within range still cost time and memory, so validate dimensions against a sane
   maximum before passing them in.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an

@@ -16,8 +16,10 @@ import com.packvium.commerce.policy.PolicyScope;
 import com.packvium.commerce.policy.Predicate;
 import com.packvium.commerce.rating.AccessorialCharge;
 import com.packvium.commerce.rating.CarrierRegistry;
+import com.packvium.support.SortKey;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -99,9 +101,17 @@ public final class Document {
                     List.of("minimum_charge_minor", "fuel_surcharge_permille", "accessorials"));
             Map<String, Long> costs = new LinkedHashMap<>();
             String costsPath = path + ".cost_per_dimensional_kg_minor";
-            for (Map.Entry<String, Object> cost : Shape.map(fields.get("cost_per_dimensional_kg_minor"), costsPath)
-                    .entrySet()) {
-                costs.put(cost.getKey(), Shape.integer(cost.getValue(), costsPath + "[" + cost.getKey() + "]"));
+            Map<String, Object> zones = Shape.map(fields.get("cost_per_dimensional_kg_minor"), costsPath);
+            // Validated in code-point order of the zone key, so the first error never depends on the
+            // order a language iterates the mapping in; the tariff keeps the document's order.
+            List<String> zoneKeys = new ArrayList<>(zones.keySet());
+            zoneKeys.sort(SortKey::compareCodePoints);
+            Map<String, Long> validated = new HashMap<>();
+            for (String zone : zoneKeys) {
+                validated.put(zone, Shape.integer(zones.get(zone), costsPath + "[" + zone + "]"));
+            }
+            for (String zone : zones.keySet()) {
+                costs.put(zone, validated.get(zone));
             }
             Shape.model(path, () -> registry.publish(
                     carrierId, serviceId,

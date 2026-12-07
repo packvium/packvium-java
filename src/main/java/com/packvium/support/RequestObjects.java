@@ -179,6 +179,8 @@ public final class RequestObjects {
         if (table.currency().isPresent()) {
             RequestRules.rateTableCurrency(table.currency().get(), where + "/currency", currency);
         }
+        RequestRules.rateTableCeiling(table.pricesMinor(), table.minimumChargeMinor(), table.fuelSurchargePermille(),
+                where);
     }
 
     /**

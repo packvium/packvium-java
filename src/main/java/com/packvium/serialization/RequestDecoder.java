@@ -11,6 +11,8 @@ import com.packvium.domain.Compression;
 import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.FixedPlacement;
+import com.packvium.domain.FlatBag;
+import com.packvium.domain.HullShape;
 import com.packvium.domain.Item;
 import com.packvium.domain.MadeToMeasure;
 import com.packvium.domain.Obstacle;
@@ -260,19 +262,13 @@ public final class RequestDecoder {
 
     /**
      * Wire hull vertices are non-negative offsets from the corner of the item's own box:
-     * they go through {@link Length}, which refuses a negative value, so engines cannot
-     * disagree about where an item's frame starts.
+     * they go through {@link Length}, which refuses a negative value, so engines
+     * cannot disagree about where an item's frame starts. The count is capped before any vertex is
+     * read.
      */
     private static List<Vertex> hullVertices(List<?> raw, String unit) {
-        List<Vertex> vertices = new ArrayList<>();
-        for (Object entry : raw) {
-            Fields vertex = new Fields(entry, "hull_vertices");
-            vertices.add(new Vertex(
-                    Length.parse(vertex.raw("x"), unit).ticks(),
-                    Length.parse(vertex.raw("y"), unit).ticks(),
-                    Length.parse(vertex.raw("z"), unit).ticks()));
-        }
-        return vertices;
+        HullShape.admitVertexCount(raw.size());
+        return HullVertexReader.read(raw, unit);
     }
 
     private static Container container(Fields container, String unit) {
@@ -300,7 +296,9 @@ public final class RequestDecoder {
                         ? madeToMeasure(container.child("made_to_measure"), unit) : null)
                 .palletOverhangLimit(container.has("pallet_overhang_limit")
                         ? overhangLimit(container.child("pallet_overhang_limit"), unit) : null)
-                .sideGussetDepth(sideGussetDepth(container.child("deformable_boundary"), unit))
+                .sideGussetDepth(gussetDepth(container.child("deformable_boundary"), "side_gusset_depth", unit))
+                .bottomGussetDepth(gussetDepth(container.child("deformable_boundary"), "bottom_gusset_depth", unit))
+                .bagOrientation(container.child("deformable_boundary").text("orientation", FlatBag.FLAT))
                 .build();
     }
 
@@ -308,9 +306,9 @@ public final class RequestDecoder {
         return new OverhangLimit(Length.parse(limit.raw("length"), unit), Length.parse(limit.raw("width"), unit));
     }
 
-    /** A gusseted bag's side gusset depth, or null when the boundary states none. */
-    private static Length sideGussetDepth(Fields boundary, String unit) {
-        return boundary.has("side_gusset_depth") ? Length.parse(boundary.raw("side_gusset_depth"), unit) : null;
+    /** A gusseted bag's side or bottom gusset depth, or null when the boundary states none. */
+    private static Length gussetDepth(Fields boundary, String name, String unit) {
+        return boundary.has(name) ? Length.parse(boundary.raw(name), unit) : null;
     }
 
     private static MadeToMeasure madeToMeasure(Fields machine, String unit) {

@@ -9,6 +9,7 @@ import com.packvium.constraint.SupportConstraint;
 import com.packvium.constraint.internal.ConstraintActivity;
 import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
+import com.packvium.domain.Girth;
 import com.packvium.domain.HullShape;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.Nesting;
@@ -251,6 +252,10 @@ public final class CandidateFinder {
         private final boolean routeSensitive;
         private final int placementOffset;
         private final boolean bag;
+        /** A bag's two loop limits, summed once per call; 0 for a rigid container. */
+        private final long alongLimit;
+        private final long acrossLimit;
+        private final boolean standing;
         private final List<Candidate> found = new ArrayList<>();
         /** With a cap above one: the best {@code max} so far, worst on top, so it is the one evicted. */
         private final PriorityQueue<Ranked> retained;
@@ -269,7 +274,11 @@ public final class CandidateFinder {
                 SearchStats stats, Deadline deadline, CandidateScorer scorer, Optional<Integer> max,
                 boolean compressionSensitive, boolean reserveNeedsCandidate) {
             this.state = state;
-            this.bag = state.container.isFlatBag();
+            Optional<Girth> girth = state.container.girth();
+            this.bag = girth.isPresent();
+            this.alongLimit = girth.map(Girth::alongLimit).orElse(0L);
+            this.acrossLimit = girth.map(Girth::acrossLimit).orElse(0L);
+            this.standing = bag && state.container.uprightFrame();
             this.item = item;
             this.config = config;
             this.stats = stats;
@@ -305,14 +314,20 @@ public final class CandidateFinder {
         }
 
         /**
-         * A flat bag also needs {@code a + c <= L} and {@code b + c <= W + G} over the running
-         * extents grown by the candidate (G is a gusseted bag's side gusset, 0 for a flat
-         * one): O(1), and the extents only grow, so no verdict flips.
+         * A bag also needs both loops of film round the running extents grown by the candidate:
+         * lying flat {@code 2(a + c) <= 2L + K} and {@code b + c <= W + G}, standing
+         * {@code 2(b + c) <= 2L + K} and {@code a + b <= W + G} ({@link Girth}; G and K are the side
+         * and bottom gussets, 0 where none is declared). O(1), and the extents only grow, so no
+         * verdict flips.
          */
-        private boolean bagAdmits(Dimensions inner, long x2, long y2, long z2) {
-            long thickness = Math.max(z2, state.maxZ);
-            return Math.max(x2, state.maxX) + thickness <= inner.length().ticks()
-                    && Math.max(y2, state.maxY) + thickness <= inner.width().ticks() + state.container.sideGussetTicks();
+        private boolean bagAdmits(long x2, long y2, long z2) {
+            long grownX = Math.max(x2, state.maxX);
+            long grownY = Math.max(y2, state.maxY);
+            long grownZ = Math.max(z2, state.maxZ);
+            if (standing) {
+                return 2 * (grownY + grownZ) <= alongLimit && grownX + grownY <= acrossLimit;
+            }
+            return 2 * (grownX + grownZ) <= alongLimit && grownY + grownZ <= acrossLimit;
         }
 
         void visit(Point point, List<Form> forms) {
@@ -330,7 +345,7 @@ public final class CandidateFinder {
                 if (x2 > inner.length().ticks() || y2 > inner.width().ticks() || z2 > inner.height().ticks()) {
                     continue;
                 }
-                if (bag && !bagAdmits(inner, x2, y2, z2)) {
+                if (bag && !bagAdmits(x2, y2, z2)) {
                     continue;
                 }
                 long clearance = config.clearance().ticks();

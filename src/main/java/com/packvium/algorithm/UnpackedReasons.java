@@ -27,27 +27,61 @@ import java.util.Optional;
 final class UnpackedReasons {
     private final List<PlacementConstraint> customConstraints;
     private final CandidateScorer scorer;
+    private final boolean customScorer;
 
-    UnpackedReasons(List<PlacementConstraint> customConstraints, CandidateScorer scorer) {
+    /**
+     * @param customScorer whether {@code scorer} is a caller's own, which may read the instance
+     *     itself, so the support verdict is asked per instance rather than per item type
+     */
+    UnpackedReasons(List<PlacementConstraint> customConstraints, CandidateScorer scorer, boolean customScorer) {
         this.customConstraints = customConstraints;
         this.scorer = scorer;
+        this.customScorer = customScorer;
+    }
+
+    /**
+     * The support verdicts and replayed container states of one final layout, built once per
+     * layout rather than once per unpacked item.
+     */
+    private static final class SupportDiagnostic {
+        private final List<PackedContainer> packed;
+        private final ContainerState[] states;
+        private final Map<String, Boolean> verdicts = new HashMap<>();
+
+        SupportDiagnostic(List<PackedContainer> packed) {
+            this.packed = packed;
+            this.states = new ContainerState[packed.size()];
+        }
+
+        ContainerState state(int index) {
+            if (states[index] == null) {
+                PackedContainer packedContainer = packed.get(index);
+                ContainerState state = new ContainerState(packedContainer.container(), packedContainer.sequence());
+                for (Placement placement : packedContainer.placements()) {
+                    state.add(placement);
+                }
+                states[index] = state;
+            }
+            return states[index];
+        }
     }
 
     /** Every left-out item's reason, against one final layout read once. */
     List<UnpackedItem> explainAll(List<ItemInstance> items, List<Container> containers, boolean reached,
             List<PackedContainer> packed, PackingConfig config) {
         Map<String, Long> opened = openedByType(packed);
+        SupportDiagnostic diagnostic = new SupportDiagnostic(packed);
         List<UnpackedItem> unpacked = new ArrayList<>(items.size());
         for (ItemInstance item : items) {
-            unpacked.add(explain(item, containers, reached, packed, opened, config));
+            unpacked.add(explain(item, containers, reached, diagnostic, opened, config));
         }
         return unpacked;
     }
 
     private UnpackedItem explain(ItemInstance item, List<Container> containers, boolean reached,
-            List<PackedContainer> packed, Map<String, Long> opened, PackingConfig config) {
+            SupportDiagnostic diagnostic, Map<String, Long> opened, PackingConfig config) {
         Reason reason = reason(item, containers, reached);
-        String code = reason.code().equals("no_feasible_placement") && supportIsTheBlocker(item, packed, config)
+        String code = reason.code().equals("no_feasible_placement") && supportIsTheBlocker(item, diagnostic, config)
                 ? "insufficient_support"
                 : reason.code();
         if (code.equals("no_feasible_placement")) {
@@ -127,12 +161,12 @@ final class UnpackedReasons {
     }
 
     /**
-     * Whether one box of these dimensions fits this container empty: the frame, and for a flat bag
-     * the girth rule too, so a bag too thin for an item proves it unplaceable.
+     * Whether one box of these dimensions fits this container empty: the frame, and for a bag the
+     * girth rule too, so a bag too thin for an item proves it unplaceable.
      */
     static boolean fitsAlone(Container container, Dimensions dimensions) {
-        return container.isFlatBag() ? FlatBag.fitsAlone(container.innerDimensions(), dimensions, container.sideGussetTicks())
-                : dimensions.fitsInside(container.innerDimensions());
+        return container.girth().map(girth -> FlatBag.fitsAlone(container.innerDimensions(), dimensions, girth))
+                .orElseGet(() -> dimensions.fitsInside(container.innerDimensions()));
     }
 
     record Reason(String code, List<String> details) {
@@ -201,10 +235,24 @@ final class UnpackedReasons {
 
     /**
      * Whether the item would fit in an already-packed container's final layout once support alone
-     * is set aside, but not with it. An observed fact about this layout, not a proof
-     * about every layout, run on its own small fixed budget so it can never hang the solve.
+     * is set aside, but not with it. An observed fact about this layout, not a proof about every
+     * layout.
+     *
+     * <p>The answer is a function of the item's declared attributes and the layout, so every
+     * instance of a type shares one verdict -- unless a caller's own constraint or scorer may read
+     * the instance itself, in which case each instance is asked.
      */
-    private boolean supportIsTheBlocker(ItemInstance item, List<PackedContainer> packed, PackingConfig config) {
+    private boolean supportIsTheBlocker(ItemInstance item, SupportDiagnostic diagnostic, PackingConfig config) {
+        String key = customConstraints.isEmpty() && !customScorer ? item.item().id() : item.id();
+        Boolean verdict = diagnostic.verdicts.get(key);
+        if (verdict == null) {
+            verdict = observeSupportBlocker(item, diagnostic, config);
+            diagnostic.verdicts.put(key, verdict);
+        }
+        return verdict;
+    }
+
+    private boolean observeSupportBlocker(ItemInstance item, SupportDiagnostic diagnostic, PackingConfig config) {
         List<PlacementConstraint> constraints = ConstraintSet.defaults(config.minimumSupportRatio(), customConstraints,
                 List.of());
         boolean canReject = constraints.stream()
@@ -214,15 +262,12 @@ final class UnpackedReasons {
         }
         List<PlacementConstraint> withoutSupport = constraints.stream()
                 .filter(constraint -> !(constraint instanceof SupportConstraint)).toList();
-        Deadline budget = Deadline.ofMilliseconds(2_000);
-        for (PackedContainer packedContainer : packed) {
-            if (budget.expired()) {
-                return false;
-            }
-            ContainerState state = new ContainerState(packedContainer.container(), packedContainer.sequence());
-            for (Placement placement : packedContainer.placements()) {
-                state.add(placement);
-            }
+        // No wall clock: the reason an item is reported unpacked must be a function of the request
+        // and the layout, never of machine load. A frozen clock leaves nothing to expire; each
+        // search is bounded by the layout's own candidate points, one candidate wanted.
+        Deadline budget = Deadline.ofMilliseconds(1, () -> 0L);
+        for (int index = 0; index < diagnostic.packed.size(); index++) {
+            ContainerState state = diagnostic.state(index);
             if (CandidateFinder.find(state, item, config, withoutSupport, new SearchStats(), budget, scorer, 1)
                     .isEmpty()) {
                 continue;

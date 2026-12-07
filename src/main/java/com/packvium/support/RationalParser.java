@@ -12,6 +12,8 @@ public final class RationalParser {
     private static final Pattern DECIMAL = Pattern.compile("^([+-]?)(\\d+)(?:\\.(\\d+))?$");
     private static final int MAX_FRACTIONAL_DIGITS = 18;
     private static final String OUT_OF_RANGE = "Scaled unit value exceeds integer range";
+    private static final int SIGNIFICANT_DIGITS = 64;
+    private static final BigInteger SATURATED = BigInteger.TEN.pow(SIGNIFICANT_DIGITS);
 
     private RationalParser() {
     }
@@ -47,7 +49,8 @@ public final class RationalParser {
      * The ticks of a written amount whose digits or product pass a {@code long}, exactly:
      * {@link #parse} and {@link #scaled}'s grammar and rounding over unbounded integers, so a vast
      * fraction that names a small tick count reads as the reference reads it. Called only once the
-     * 64-bit path has overflowed, so an ordinary measure never allocates. O(digits^2).
+     * 64-bit path has overflowed, so an ordinary measure never allocates. Each run of digits is
+     * read only to its 64th significant digit, so O(length of the text).
      */
     public static ExactTicks exactScaled(String value, long multiplier, Rounding rounding) {
         String text = normalised(value);
@@ -59,17 +62,18 @@ public final class RationalParser {
         Matcher decimal = DECIMAL.matcher(text);
         if (mixed.matches()) {
             denominator = exactDenominator(mixed.group(3));
-            numerator = new BigInteger(mixed.group(1)).abs().multiply(denominator).add(new BigInteger(mixed.group(2)));
+            numerator = significant(unsigned(mixed.group(1))).multiply(denominator).add(significant(mixed.group(2)));
         } else if (simple.matches()) {
             denominator = exactDenominator(simple.group(2));
-            numerator = new BigInteger(simple.group(1)).abs();
+            numerator = significant(unsigned(simple.group(1)));
         } else if (decimal.matches()) {
             String fraction = decimal.group(3) == null ? "" : decimal.group(3);
             if (fraction.length() > MAX_FRACTIONAL_DIGITS) {
                 throw new ObjectRefusal("wrong_type", "decimal has more fractional digits than a tick can distinguish");
             }
             denominator = BigInteger.TEN.pow(fraction.length());
-            numerator = new BigInteger(decimal.group(2) + fraction);
+            numerator = significant(decimal.group(2)).multiply(denominator)
+                    .add(fraction.isEmpty() ? BigInteger.ZERO : new BigInteger(fraction));
         } else {
             throw new ObjectRefusal("wrong_type", "invalid decimal or fraction: " + text);
         }
@@ -90,11 +94,31 @@ public final class RationalParser {
     }
 
     private static BigInteger exactDenominator(String text) {
-        BigInteger denominator = new BigInteger(text);
+        BigInteger denominator = significant(text);
         if (denominator.signum() <= 0) {
             throw new IllegalArgumentException("Fraction denominator must be positive");
         }
         return denominator;
+    }
+
+    /**
+     * A run of ASCII digits as an integer, saturated at 10^64 past 64 significant digits, as the
+     * reference reads it: such a number is far past every admitted maximum, and reading all of it
+     * would cost time quadratic in its length. Leading zeros are not significant. O(length).
+     */
+    private static BigInteger significant(String digits) {
+        int first = 0;
+        while (first < digits.length() - 1 && digits.charAt(first) == '0') {
+            first++;
+        }
+        if (digits.length() - first > SIGNIFICANT_DIGITS) {
+            return SATURATED;
+        }
+        return new BigInteger(digits.substring(first));
+    }
+
+    private static String unsigned(String signed) {
+        return signed.startsWith("+") || signed.startsWith("-") ? signed.substring(1) : signed;
     }
 
     /** Floor and ceiling swap when a magnitude is rounded for a negative value. */

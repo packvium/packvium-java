@@ -1,6 +1,9 @@
 package com.packvium.support;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
@@ -22,6 +25,62 @@ import java.util.stream.Collectors;
  */
 public final class PythonRepr {
     private PythonRepr() {
+    }
+
+    /**
+     * {@code str(value)} of a decoded JSON value: a string as itself, anything else as its
+     * {@code repr} -- {@code None}, {@code True}, a list or a dict, whose strings escape every code
+     * point {@code str.isprintable} rejects, as the reference engine prints a value it could not
+     * read. O(size of the value).
+     */
+    public static String str(Object value) {
+        return value instanceof String text ? text : value(value);
+    }
+
+    private static String value(Object value) {
+        if (value == null) {
+            return "None";
+        }
+        if (value instanceof Boolean flag) {
+            return flag ? "True" : "False";
+        }
+        if (value instanceof Long || value instanceof BigInteger) {
+            return value.toString();
+        }
+        if (value instanceof BigDecimal decimal) {
+            return floating(decimal.doubleValue());
+        }
+        if (value instanceof String text) {
+            return printable(text);
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().map(PythonRepr::value).collect(Collectors.joining(", ", "[", "]"));
+        }
+        return ((Map<?, ?>) value).entrySet().stream()
+                .map(entry -> printable(String.valueOf(entry.getKey())) + ": " + value(entry.getValue()))
+                .collect(Collectors.joining(", ", "{", "}"));
+    }
+
+    /** {@code repr(text)} with every non-printable code point escaped by its width. */
+    private static String printable(String text) {
+        char quote = text.indexOf('\'') >= 0 && text.indexOf('"') < 0 ? '"' : '\'';
+        StringBuilder out = new StringBuilder(text.length() + 2).append(quote);
+        text.codePoints().forEach(code -> appendPrintable(out, code, quote));
+        return out.append(quote).toString();
+    }
+
+    private static void appendPrintable(StringBuilder out, int code, char quote) {
+        if (code == '\\' || code == '\t' || code == '\n' || code == '\r' || code == quote || code < 0x20) {
+            appendEscaped(out, code, quote);
+        } else if (code < 0x7f || !NonPrintable.contains(code)) {
+            out.appendCodePoint(code);
+        } else if (code <= 0xff) {
+            out.append(String.format(Locale.ROOT, "\\x%02x", code));
+        } else if (code <= 0xffff) {
+            out.append(String.format(Locale.ROOT, "\\u%04x", code));
+        } else {
+            out.append(String.format(Locale.ROOT, "\\U%08x", code));
+        }
     }
 
     /** {@code repr(text)}. O(n) in the length of the text. */

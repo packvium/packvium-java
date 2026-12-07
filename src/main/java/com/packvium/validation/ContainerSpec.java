@@ -13,8 +13,12 @@ import java.util.Set;
  * @param axles each axle's position and load limit (null when it has none), or null
  * @param rateTable the request's rate card, kept raw: the landed cost is re-derived from it
  * @param accessDirections the walls this container may be unloaded through, in canonical order
- * @param sideGusset a gusseted bag's side gusset depth in ticks, which widens the width girth to
- *     {@code b + c <= W + G}; 0 for a flat bag and every rigid container
+ * @param sideGusset a gusseted bag's side gusset depth {@code G} in ticks, which widens the width
+ *     girth; 0 for a flat bag and every rigid container
+ * @param bottomGusset a gusseted bag's bottom gusset depth {@code K} in ticks, which lengthens the
+ *     length girth; 0 where none is declared
+ * @param standing whether a bag stands on its bottom gusset, {@code inner} then being the
+ *     {@code W x H x L} frame it is packed in
  * @param deck the weight-bearing deck inside a pallet's solving frame, which {@code inner} then
  *     is; null for every other container
  */
@@ -37,6 +41,8 @@ record ContainerSpec(
         List<String> accessDirections,
         boolean flatBag,
         BigInteger sideGusset,
+        BigInteger bottomGusset,
+        boolean standing,
         boolean reportsAchievedExtent,
         MachineSpec madeToMeasure,
         Deck deck) {
@@ -52,9 +58,27 @@ record ContainerSpec(
         }
     }
 
-    /** The width a bag's girth is judged against: its flat width plus any side gusset. */
-    BigInteger girthWidth() {
-        return inner.get(1).add(sideGusset);
+    /**
+     * How a bag's package of extents {@code (a, b, c)} breaks a loop of film, or null.
+     *
+     * <p>Lying flat on an {@code L x W} bag: {@code 2(a + c)} at most {@code 2L + K} and
+     * {@code b + c} at most {@code W + G}. Standing in its {@code W x H x L} frame:
+     * {@code 2(b + c)} at most {@code 2L + K} and {@code a + b} at most {@code W + G}.
+     */
+    String girthBreach(BigInteger a, BigInteger b, BigInteger c) {
+        BigInteger length = standing ? inner.get(2) : inner.get(0);
+        BigInteger width = standing ? inner.get(0) : inner.get(1);
+        BigInteger along = standing ? b.add(c) : a.add(c);
+        BigInteger across = standing ? a.add(b) : b.add(c);
+        if (along.multiply(Exact.TWO).compareTo(length.multiply(Exact.TWO).add(bottomGusset)) <= 0
+                && across.compareTo(width.add(sideGusset)) <= 0) {
+            return null;
+        }
+        String sums = standing
+                ? "b + c = " + along + ", a + b = " + across + ", standing, length " + length + ", width " + width
+                : "a + c = " + along + ", b + c = " + across + ", flat size " + length + " x " + width;
+        return sums + (sideGusset.signum() != 0 ? ", side gusset " + sideGusset : "")
+                + (bottomGusset.signum() != 0 ? ", bottom gusset " + bottomGusset : "");
     }
 
     BigInteger volume() {
@@ -65,6 +89,6 @@ record ContainerSpec(
     ContainerSpec fabricated(List<BigInteger> box, List<BigInteger> outerBox, BigInteger cost, BigInteger tare) {
         return new ContainerSpec(id, box, outerBox, cost, maxPayload, maxItems, quantity, obstacles, tags, tagLimits,
                 voidFillReserveRatio, tare, axles, maxStackDensity, rateTable, accessDirections, flatBag,
-                sideGusset, reportsAchievedExtent, madeToMeasure, deck);
+                sideGusset, bottomGusset, standing, reportsAchievedExtent, madeToMeasure, deck);
     }
 }

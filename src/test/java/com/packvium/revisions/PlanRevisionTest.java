@@ -354,6 +354,36 @@ class PlanRevisionTest {
                 derived.get("fixed_placements"));
     }
 
+    /** A cut box is stocked at its recorded price, which is held to the money ceiling. */
+    @Test
+    void aCutBoxPricedPastTheMoneyCeilingIsRefused() {
+        String sides = "{\"length\": \"10\", \"width\": \"10\", \"height\": \"10\"}";
+        String machine = "{\"items\": [{\"id\": \"cube\", \"dimensions\": %s}], \"containers\": [{\"id\": \"machine\","
+                + " \"inner_dimensions\": %s, \"made_to_measure\": {\"minimum\": %s, \"increment\": %s,"
+                + " \"cost_per_square_metre_minor\": 9007199254740991}}]%s}";
+        Object request = JsonReader.parse(machine.formatted(sides, sides, sides, sides, ""));
+        Map<String, Object> artifact = OperationalArtifact.build(request, RequestPacker.pack(request));
+        Object revised = JsonReader.parse(machine.formatted(sides, sides, sides, sides,
+                ", \"fixed_placements\": [{\"container_type\": \"machine\"}]"));
+        // 600 mm^2 of surface is far below a square metre, so the price stays inside the ceiling.
+        List<?> stocked = (List<?>) PlanRevision.stockCutBoxes(revised, artifact, 1).get("containers");
+        long cost = (Long) ((Map<?, ?>) stocked.get(1)).get("cost_minor");
+        assertTrue(cost <= 9007199254740991L);
+        // The same rate on a box of 2000 mm per side is 24 m^2 and passes it.
+        Map<String, Object> cut = mutable(artifact);
+        Map<String, Object> box = (Map<String, Object>) ((List<?>) ((Map<?, ?>) cut.get("geometry")).get("containers"))
+                .get(0);
+        Map<String, Object> inner = (Map<String, Object>) box.get("inner_dimensions");
+        for (String axis : List.of("length", "width", "height")) {
+            inner.put(axis, String.valueOf(2000L * 16000));
+        }
+        PlanRevisionException refused = assertThrows(PlanRevisionException.class,
+                () -> PlanRevision.stockCutBoxes(revised, cut, 1));
+        assertEquals("invalid_revision", refused.errorCode());
+        assertEquals("a made-to-measure container's cost_per_square_metre_minor prices the largest box above "
+                + "9007199254740991", refused.getMessage());
+    }
+
     private static Map<String, Object> position(Map<String, Object> event) {
         return (Map<String, Object>) ((Map<String, Object>) event.get("placement")).get("position");
     }

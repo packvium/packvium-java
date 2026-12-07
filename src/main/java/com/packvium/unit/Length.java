@@ -3,6 +3,7 @@ package com.packvium.unit;
 import com.packvium.support.ObjectRefusal;
 import com.packvium.support.RationalParser;
 import com.packvium.support.Text;
+import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -54,6 +55,14 @@ public record Length(long ticks) implements Comparable<Length> {
 
     public static Length parse(Object value, String defaultUnit) {
         return parse(value, defaultUnit, Rounding.NEAREST);
+    }
+
+    /**
+     * The ticks of a request spelling {@link #parse(Object, String)} refused as past a
+     * {@code long}, over unbounded integers, so two such amounts can still be told apart.
+     */
+    public static BigInteger exactTicks(Object value, String defaultUnit) {
+        return PARSER.exactTicks(value, defaultUnit, Rounding.NEAREST);
     }
 
     /** A bare number is millimetres, as in PHP's {@code Length::parse}. */

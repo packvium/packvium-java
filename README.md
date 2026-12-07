@@ -18,11 +18,11 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages.
+> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
-> can still change what an answer reports -- 1.10.0 refuses every `units` key but `length`, and
-> its validator refuses a result without `placement_id` -- so read the [changelog](CHANGELOG.md)
-> before you upgrade.
+> can still change what an answer reports -- 1.11.0 refuses an amount of money past 2^53 - 1
+> and the measure spellings only one engine used to read -- so read the
+> [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -30,6 +30,7 @@ that package.
 - [Quick start](#quick-start)
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
+- [Limits on money and measures](#limits-on-money-and-measures)
 - [Validating a result](#validating-a-result)
 - [The lower bound and the gap](#the-lower-bound-and-the-gap)
 - [Constraints and objectives](#constraints-and-objectives)
@@ -60,20 +61,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.10.0</version>
+    <version>1.11.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.10.0")
+implementation("com.packvium:packvium:1.11.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.10.0'
+implementation 'com.packvium:packvium:1.11.0'
 ```
 
 The jar has no dependencies of its own.
@@ -291,6 +292,44 @@ and `PolicyException` (a policy the engine cannot honour exactly as written).
 get the JSON form of a result you built with domain objects, use
 `new ResultEncoder("mm", "g").encode(result)`.
 
+## Limits on money and measures
+
+Every amount of money is held to one ceiling, 2^53 - 1 minor units, the largest integer every
+engine and every JSON reader holds exactly. A `rate_table` whose top bracket, fuel surcharge
+included, prices above it is `above_maximum` at `/containers/<n>/rate_table`, on the JSON path
+and when a `Container` is built with such a `RateTable`. A quote refuses the first amount above
+it, in the order the quote reports its amounts, and a plan revision refuses a box cut to measure
+whose recorded price passes it.
+
+```java
+import com.packvium.serialization.InvalidRequestException;
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+
+try {
+    RequestPacker.pack(JsonReader.parse("""
+            {"items": [{"id": "cube", "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+             "containers": [{"id": "box", "inner_dimensions": {"length": "100", "width": "100", "height": "100"},
+                             "rate_table": {"weight_brackets_g": [1000], "prices_minor": [9007199254740000],
+                                            "fuel_surcharge_permille": 120}}]}
+            """));
+} catch (InvalidRequestException refused) {
+    System.out.println(refused.getMessage());
+    // invalid_request: /containers/0/rate_table: must price its top bracket at most
+    // 9007199254740991 minor units with the fuel surcharge
+    System.out.println(refused.reason());          // above_maximum
+}
+```
+
+A measure is spelt one way in every engine: an integer, an object of `value` and `unit`, or a
+string of ASCII digits with an optional decimal part (`"100.25"`), a fraction (`"5/2"`) or a mixed
+number (`"2 1/2"`), optionally followed by a unit code (`"2 1/2 in"`; for a length `mm`, `cm`,
+`m`, `in`, `inch`, `inches`, `ft` or `ticks`). Anything else is `wrong_type`, `must be a
+measure`: an exponent (`"1e2"`), an underscore (`"1_00"`), a bare `".5"` or `"5."`, hexadecimal
+(`"0x64"`), non-ASCII digits, and a unit word the string form does not know
+(`"100 millimeters"`). A `hull_vertices` list holds at most 32 points; a longer one is
+`above_maximum` before any vertex is read.
+
 ## Validating a result
 
 `ResultValidator.validate` judges any Packvium result against its request from the two JSON
@@ -333,9 +372,9 @@ missing 'score'`), `SHAPE` when the documents cannot be read the way the contrac
 
 ## The lower bound and the gap
 
-Under the `default`, `lowest_cost`, `maximum_value`, `open_dimension_height` and
-`maximum_volume` objectives every result, and each of its `alternatives`, says how far its
-`score` can be from the best the request admits. `optimality` carries:
+Under every objective -- `default`, `lowest_cost`, `shipping_cost`, `lowest_landed_cost`,
+`maximum_value`, `open_dimension_height` and `maximum_volume` -- every result, and each of its
+`alternatives`, says how far its `score` can be from the best the request admits. `optimality` carries:
 
 - `lower_bound`: a lower bound on `score`, in the result's own score order, through the first
   position the result misses -- all five positions when it misses none. Every packing the
@@ -358,6 +397,32 @@ The last three objectives each rank by one key of their own -- the value left be
 height reached, the share of requested volume left unpacked -- and its bound takes that key's
 place in the score order, conditional on the unplaced count like the other five.
 
+The two billed objectives bound their own key the same way. Under `shipping_cost` no packing
+bills less than the larger of each opened container's tare and its dimensional weight, nor less
+than the tares plus the lightest items it must carry; under `lowest_landed_cost` no packing pays
+less than the cheapest brackets those weights can fall in. The divisor comes from
+`configuration.dimensional_weight_divisor`, and a container's size from its outer dimensions,
+else its inner ones; a bag has no dimensional weight.
+
+```java
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+import java.util.Map;
+
+Map<String, Object> packed = RequestPacker.pack(JsonReader.parse("""
+        {"configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000,
+                           "time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 200000}},
+         "items": [{"id": "book", "quantity": 2, "weight": "900 g",
+                    "dimensions": {"length": "220", "width": "150", "height": "30"}}],
+         "containers": [{"id": "mailer", "tare_weight": "50 g",
+                         "inner_dimensions": {"length": "250", "width": "180", "height": "80"}}]}
+        """));
+Map<?, ?> optimality = (Map<?, ?>) packed.get("optimality");
+System.out.println(packed.get("score"));              // [0, 14800000000, 1, 450000, 750000] -- 1850 g billed
+System.out.println(optimality.get("lower_bound"));    // [0, 14800000000, 1, 450000, 550000]
+System.out.println(optimality.get("gap_key"));        // 4 -- the billed weight is the least possible
+```
+
 ```java
 import com.packvium.serialization.JsonReader;
 import com.packvium.serialization.RequestPacker;
@@ -375,8 +440,9 @@ System.out.println(optimality.get("lower_bound"));    // [0, 1600000, 1, 0, 0]
 System.out.println(optimality.get("code"));           // proven_optimal
 ```
 
-The fields are withheld, and the pack is answered as before, for any other objective, a custom
-`SolutionScorer`, a request with a `made_to_measure` container, a request whose sums pass the
+The fields are withheld, and the pack is answered as before, for a custom `SolutionScorer`,
+a billed objective whose inventory holds fewer containers than the load must open or prices no
+container that attains the count bound, a request with a `made_to_measure` container, a request whose sums pass the
 declared ceiling (10^30), a bound or a gap past 2^53 - 1, and an `invalid_result`. A result without
 `lower_bound` makes no statement either way. `ResultValidator` recomputes the bound with its own
 copy of the formulas and reports `optimality_bound_mismatch`, `optimality_gap_mismatch`,
@@ -500,7 +566,14 @@ and largest filled thickness, and a packing is admitted only when length plus th
 width plus thickness of the load fit the bag. Dimensional weight is billed on the load's
 `achieved_dimensions`. A gusseted bag (`"gusseted_bag"`) is a flat bag with folded sides: its
 `sideGussetDepth` G widens the width rule to width plus thickness at most the flat width plus
-G, so the same pouch holds a thicker load. A stacking group says which classes of item may rest
+G, so the same pouch holds a thicker load. Its `bottomGussetDepth` K, at most twice the length,
+alone or beside G, lengthens the loop down the bag: twice the load's length plus thickness,
+2(a + c), may reach twice the flat length plus K. `bagOrientation("standing")` packs the pouch upright, in a frame of
+width by thickness by length, with both loops turned to match; `inner_dimensions` still reports
+the bag as declared, and a standing bag must have a bottom gusset. In JSON these are
+`deformable_boundary.bottom_gusset_depth` and `deformable_boundary.orientation` (`"flat"`, the
+default, or `"standing"`). `ResultValidator` checks both loops and reports `bag_girth_exceeded`
+with the sums it found. A stacking group says which classes of item may rest
 directly on another; an item with no group rests on no constrained item, and `stackable(false)`
 still wins.
 
@@ -529,6 +602,11 @@ Container mailer = Container.builder("mailer", Dimensions.mm("400", "300", "60")
 Container pouch = Container.builder("pouch", Dimensions.mm("300", "150", "100"))
         .deformableBoundary("gusseted_bag")
         .sideGussetDepth(Length.mm("25"))                     // holds 25 mm more thickness
+        .build();
+Container standUpPouch = Container.builder("stand-up-pouch", Dimensions.mm("300", "150", "100"))
+        .deformableBoundary("gusseted_bag")
+        .bottomGussetDepth(Length.mm("60"))                   // the fold it stands on
+        .bagOrientation("standing")                           // packed as 150 x 100 x 300
         .build();
 Item pallet = Item.builder("pallet", Dimensions.mm("1200", "800", "150"))
         .stackingGroup("pallet")
@@ -1003,13 +1081,15 @@ the validator rejects and a refused self-citation.
 
 ## Examples
 
-The [`examples/`](examples) directory has nineteen runnable files. Each can be read from top to
+The [`examples/`](examples) directory has twenty-one runnable files. Each can be read from top to
 bottom and run with the JDK source launcher, with no project set up around it. The test suite
 runs every example and checks its output against a recorded copy; the output uses the notation
 shared by every Packvium language.
 
 | File | What it shows |
 | --- | --- |
+| [`Checkout.java`](examples/Checkout.java) | A shop's checkout: a cart mapped onto a request and the parcels read back, with the cheapest cartons chosen. |
+| [`Fulfilment.java`](examples/Fulfilment.java) | An order from paid to labelled: a policy rule picks the service, the order is packed under its constraints, `ResultValidator` checks the plan, and each parcel is priced from a pinned tariff. |
 | [`Basic.java`](examples/Basic.java) | The smallest useful call: items go in and placements come out. |
 | [`Objectives.java`](examples/Objectives.java) | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently. |
 | [`Constraints.java`](examples/Constraints.java) | Upright-only, floor-only, top-load limits and tags, how to read why an item was refused, and a pallet whose load overhangs its deck. |
@@ -1034,7 +1114,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.10.0.jar examples/Objectives.java
+java -cp target/packvium-1.11.0.jar examples/Checkout.java
 ```
 
 ## Command line
@@ -1045,7 +1125,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.10.0.jar
+  | java -jar target/packvium-1.11.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -1068,6 +1148,9 @@ exits with status 2.
 The same input gives the same output, every time, on every machine. The multi-start search
 draws from its own generator seeded by the request's `seed`, no hash order reaches a result,
 and the only effect of the clock is the time limit you set: a solve that hits it stops early and says so in its result.
+Ties are broken by code-point order of ids, in every engine: two equally ranked containers open in
+that order, so container ids `"10"` and `"9"` open as `"10"` first, and the reason an item was
+left unpacked reads no clock.
 Under an `effort_budget` the clock is only the request's fuse: every start may use all of what is
 left, the budget stops the search at a count of work, and `effort_limit_reached` says the budget
 refused work still pending -- a start that finishes on exactly its budget is `complete`.
@@ -1095,8 +1178,8 @@ The Java port differs from the others in a few places:
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.10.0
-corresponds to Packvium 1.10.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.11.0
+corresponds to Packvium 1.11.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

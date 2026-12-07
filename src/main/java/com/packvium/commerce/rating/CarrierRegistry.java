@@ -1,6 +1,8 @@
 package com.packvium.commerce.rating;
 
-import com.packvium.support.Arithmetic;
+import com.packvium.commerce.CommerceInputException;
+import com.packvium.support.CanonicalJson;
+import java.math.BigInteger;
 import com.packvium.support.SortKey;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -91,30 +93,60 @@ public final class CarrierRegistry {
         requireOffered(tariff, request);
 
         // 1 mm^3 of volume divided by the tariff's divisor gives dimensional weight in
-        // grams, rounded up -- never down, never through a float.
-        long dimensionalWeightG = Arithmetic.mulDivCeil(request.volumeMm3(), 1, tariff.dimensionalWeightDivisor());
-        long billedWeightG = Math.max(request.actualWeightG(), dimensionalWeightG);
+        // grams, rounded up -- never down, never through a float. Every amount is computed
+        // exactly and then held to the one ceiling an engine can report without rounding: the
+        // first reported amount above it refuses the quote.
+        BigInteger dimensionalWeightG = ceilingDivide(BigInteger.valueOf(request.volumeMm3()),
+                tariff.dimensionalWeightDivisor());
+        BigInteger billedWeightG = dimensionalWeightG.max(BigInteger.valueOf(request.actualWeightG()));
 
-        long rawBaseChargeMinor = Arithmetic.mulDivCeil(
-                billedWeightG, tariff.costPerDimensionalKgMinor().get(request.zone()), 1000);
-        boolean minimumApplied = rawBaseChargeMinor < tariff.minimumChargeMinor();
-        long baseChargeMinor = minimumApplied ? tariff.minimumChargeMinor() : rawBaseChargeMinor;
+        BigInteger rawBaseChargeMinor = ceilingDivide(
+                billedWeightG.multiply(BigInteger.valueOf(tariff.costPerDimensionalKgMinor().get(request.zone()))), 1000);
+        BigInteger minimumCharge = BigInteger.valueOf(tariff.minimumChargeMinor());
+        boolean minimumApplied = rawBaseChargeMinor.compareTo(minimumCharge) < 0;
+        BigInteger baseChargeMinor = minimumApplied ? minimumCharge : rawBaseChargeMinor;
+        BigInteger fuelSurchargeMinor = ceilingDivide(
+                baseChargeMinor.multiply(BigInteger.valueOf(tariff.fuelSurchargePermille())), 1000);
 
-        long fuelSurchargeMinor = Arithmetic.mulDivCeil(baseChargeMinor, tariff.fuelSurchargePermille(), 1000);
+        List<BigInteger> reported = new ArrayList<>(List.of(dimensionalWeightG, billedWeightG, baseChargeMinor,
+                fuelSurchargeMinor));
+        BigInteger totalMinor = baseChargeMinor.add(fuelSurchargeMinor);
+        for (String accessorialId : request.requestedAccessorials()) {
+            BigInteger amount = tariff.accessorials().get(accessorialId).exactChargeMinor(baseChargeMinor);
+            reported.add(amount);
+            totalMinor = totalMinor.add(amount);
+        }
+        reported.add(totalMinor);
+        reported.forEach(CarrierRegistry::requireReportable);
 
         List<Map.Entry<String, Long>> accessorialCharges = new ArrayList<>();
-        long accessorialTotal = 0;
-        for (String accessorialId : request.requestedAccessorials()) {
-            long amount = tariff.accessorials().get(accessorialId).chargeMinor(baseChargeMinor);
-            accessorialCharges.add(Map.entry(accessorialId, amount));
-            accessorialTotal = Math.addExact(accessorialTotal, amount);
+        List<String> requested = request.requestedAccessorials();
+        for (int index = 0; index < requested.size(); index++) {
+            accessorialCharges.add(Map.entry(requested.get(index), reported.get(4 + index).longValueExact()));
         }
-
         return new RateBreakdown(
                 tariff.carrierId(), tariff.serviceId(), tariff.version(), request.zone(),
-                request.actualWeightG(), dimensionalWeightG, billedWeightG, baseChargeMinor,
-                minimumApplied, fuelSurchargeMinor, accessorialCharges,
-                Math.addExact(Math.addExact(baseChargeMinor, fuelSurchargeMinor), accessorialTotal));
+                request.actualWeightG(), dimensionalWeightG.longValueExact(), billedWeightG.longValueExact(),
+                baseChargeMinor.longValueExact(), minimumApplied, fuelSurchargeMinor.longValueExact(),
+                accessorialCharges, totalMinor.longValueExact());
+    }
+
+    /** Exact ceil(value / divisor) for a non-negative value and a positive divisor. */
+    static BigInteger ceilingDivide(BigInteger value, long divisor) {
+        if (divisor <= 0) {
+            throw new IllegalArgumentException("divisor must be positive");
+        }
+        BigInteger[] quotientAndRemainder = value.divideAndRemainder(BigInteger.valueOf(divisor));
+        return quotientAndRemainder[1].signum() == 0 ? quotientAndRemainder[0]
+                : quotientAndRemainder[0].add(BigInteger.ONE);
+    }
+
+    /** A quote reports exact integers, so an amount a double could not hold exactly refuses it. */
+    private static void requireReportable(BigInteger amount) {
+        if (amount.compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
+            throw new CommerceInputException("quote amount " + amount + " is above "
+                    + CanonicalJson.MAX_EXACT_MAGNITUDE + " and cannot be represented exactly");
+        }
     }
 
     private static void requireOffered(Tariff tariff, RatingRequest request) {

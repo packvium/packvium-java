@@ -18,6 +18,7 @@ import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.FlatBag;
+import com.packvium.domain.Girth;
 import com.packvium.domain.Item;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.MadeToMeasure;
@@ -30,7 +31,6 @@ import com.packvium.domain.Point;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.Sides;
 import com.packvium.domain.UnpackedItem;
-import com.packvium.policy.PhpValues;
 import com.packvium.sequence.RouteSequenceError;
 import com.packvium.sequence.UnloadingDependencyGraph;
 import com.packvium.support.SortKey;
@@ -309,13 +309,10 @@ public final class IndependentSolutionValidator {
             }
         }
         checkLoads(packed, issues);
-        if (container.isFlatBag()) {
-            // The girth rule over the envelopes alone; the frame is checked above.
-            Sides extent = FlatBag.extentOf(placements);
-            if (!FlatBag.girthAdmits(container.innerDimensions(), extent.length(), extent.width(), extent.height(),
-                    container.sideGussetTicks())) {
-                issues.add(new ValidationIssue("bag_girth_exceeded", packed.id()));
-            }
+        Optional<Girth> girth = container.girth();
+        if (girth.isPresent() && !girth.get().admits(FlatBag.extentOf(placements))) {
+            // The girth rule over the envelopes alone, flat or standing; the frame is checked above.
+            issues.add(new ValidationIssue("bag_girth_exceeded", packed.id()));
         }
         boolean onRoute = placements.stream().anyMatch(p -> p.instance().item().stopIndex().isPresent());
         if (onRoute) {
@@ -548,8 +545,10 @@ public final class IndependentSolutionValidator {
         return out;
     }
 
-    /** PHP's {@code sort}/{@code ksort} over identifiers, so a numeric group name orders as PHP's does. */
+    /** Identifiers in code-point order, as every engine orders them: never numerically, never by UTF-16 unit. */
     private static List<String> sortedIds(List<String> ids) {
-        return PhpValues.sorted(ids);
+        List<String> sorted = new ArrayList<>(ids);
+        sorted.sort(SortKey::compareCodePoints);
+        return sorted;
     }
 }

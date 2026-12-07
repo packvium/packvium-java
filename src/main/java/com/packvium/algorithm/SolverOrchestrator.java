@@ -57,7 +57,7 @@ public final class SolverOrchestrator {
         this.customScorer = candidateScorer;
         this.customSelector = containerSelector;
         this.scorer = candidateScorer.orElseGet(DefaultCandidateScorer::new);
-        this.reasons = new UnpackedReasons(this.customConstraints, scorer);
+        this.reasons = new UnpackedReasons(this.customConstraints, scorer, candidateScorer.isPresent());
     }
 
     public PortfolioRun solvePortfolio(List<ItemInstance> items, List<Container> containers, PackingConfig config,

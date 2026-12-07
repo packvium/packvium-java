@@ -22,7 +22,6 @@ import java.util.Optional;
  */
 final class CutBoxStock {
     private static final List<String> SIDES = List.of("length", "width", "height");
-    private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
 
     private CutBoxStock() {
     }
@@ -213,7 +212,7 @@ final class CutBoxStock {
         box.put("inner_dimensions", tickBox(inner));
         box.put("outer_dimensions", tickBox(outer));
         long fee = integer(machine.get("cost_minor"), "cost_minor");
-        box.put("cost_minor", narrowed(BigInteger.valueOf(fee).add(MadeToMeasure.perSquareMetre(price, area))));
+        box.put("cost_minor", safeCost(BigInteger.valueOf(fee).add(MadeToMeasure.perSquareMetre(price, area))));
         Map<Object, Object> tareWeight = new LinkedHashMap<>();
         tareWeight.put("value", BigInteger.valueOf(declaredTare).add(MadeToMeasure.perSquareMetre(tareRate, area))
                 .toString());
@@ -257,9 +256,17 @@ final class CutBoxStock {
         return box;
     }
 
-    /** A long where the price fits one; the canonical writer refuses a larger one by value. */
-    private static Object narrowed(BigInteger value) {
-        return value.abs().compareTo(LONG_MAX) <= 0 ? (Object) value.longValueExact() : value;
+    /**
+     * The exact cost, or a refusal in the wording of the admission rule: a cut box larger than its
+     * machine's own declared size can pass 2^53 - 1, which JavaScript cannot hold exactly.
+     */
+    private static long safeCost(BigInteger cost) {
+        if (cost.compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
+            throw new PlanRevisionException("invalid_revision",
+                    "a made-to-measure container's cost_per_square_metre_minor prices the largest box above "
+                            + CanonicalJson.MAX_EXACT_MAGNITUDE);
+        }
+        return cost.longValueExact();
     }
 
     @SuppressWarnings("unchecked") // The caller's tree was deep-copied into mutable maps.

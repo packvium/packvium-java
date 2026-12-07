@@ -161,8 +161,7 @@ final class Accounting {
                 return false;
             }
         }
-        return !container.flatBag() || (size.get(0).add(size.get(2)).compareTo(container.inner().get(0)) <= 0
-                && size.get(1).add(size.get(2)).compareTo(container.girthWidth()) <= 0);
+        return !container.flatBag() || container.girthBreach(size.get(0), size.get(1), size.get(2)) == null;
     }
 
     /**

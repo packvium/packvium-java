@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -29,7 +30,11 @@ final class Bound {
             "lowest_cost", List.of(at(0), at(2), at(1), at(3), at(4)),
             "maximum_value", List.of(at(0), term("value_forgone"), at(1), at(2), at(3)),
             "open_dimension_height", List.of(at(0), term("achieved_height"), at(1), at(2), at(3)),
-            "maximum_volume", List.of(term("unpacked_volume_ppm"), at(0), at(1), at(2), at(3)));
+            "maximum_volume", List.of(term("unpacked_volume_ppm"), at(0), at(1), at(2), at(3)),
+            "shipping_cost", List.of(at(0), term("billed_weight"), at(1), at(3), at(4)),
+            "lowest_landed_cost", List.of(at(0), term("landed_charge"), at(1), at(3), at(4)));
+    /** The objectives whose own key is what a carrier bills. */
+    private static final Set<String> BILLED = Set.of("shipping_cost", "lowest_landed_cost");
     private static final BigInteger MAX_BOUND_SUM = BigInteger.TEN.pow(30);
     private static final BigInteger MAX_BOUND_VALUE = BigInteger.valueOf(9007199254740991L);
     private static final BigInteger SCORE_SCALE = BigInteger.valueOf(1_000_000);
@@ -55,7 +60,7 @@ final class Bound {
     }
 
     /** Values sorted ascending, each with how many instances carry it. */
-    private record Run(BigInteger value, BigInteger count) {
+    record Run(BigInteger value, BigInteger count) {
     }
 
     /** One container type as the bound reads it, null wherever the request sets no limit. */
@@ -161,9 +166,18 @@ final class Bound {
         if (bound == null) {
             return new Stated(null, "the request is past a declared ceiling");
         }
+        BigInteger billed = null;
+        if (BILLED.contains(name)) {
+            billed = BilledTerm.of((String) name, Json.get(request, "configuration", Map.of()),
+                    containers.values(), inputs.volumes(), inputs.weights(), inputs.shrinks(), bound);
+            if (billed == null) {
+                return new Stated(null, "no priceable inventory carries a packing that attains the count bound");
+            }
+        }
         List<BigInteger> ordered = new ArrayList<>(order.size());
         for (Key key : order) {
             ordered.add(key.term() == null ? bound.get(key.position())
+                    : billed != null ? billed
                     : objectiveTerm(key.term(), items, inputs, bound.get(0)));
         }
         if (ordered.stream().anyMatch(value -> value.compareTo(MAX_BOUND_VALUE) > 0)) {
@@ -227,17 +241,22 @@ final class Bound {
         }
         List<Type> types = new ArrayList<>();
         for (ContainerSpec spec : containers.values()) {
-            BigInteger volume = spec.volume();
-            BigInteger scaled = ContainerCheck.ratioPpm(spec.voidFillReserveRatio());
-            BigInteger reserved = Exact.floorDiv(volume, SCORE_SCALE).multiply(scaled)
-                    .add(Exact.floorDiv(Exact.mod(volume, SCORE_SCALE).multiply(scaled), SCORE_SCALE));
-            types.add(new Type(volume, spec.inner().get(0).multiply(spec.inner().get(1)), spec.inner().get(2),
-                    volume.subtract(reserved), spec.costMinor(), spec.maxPayload(), spec.maxItems(), spec.quantity()));
+            types.add(new Type(spec.volume(), spec.inner().get(0).multiply(spec.inner().get(1)), spec.inner().get(2),
+                    usable(spec), spec.costMinor(), spec.maxPayload(), spec.maxItems(), spec.quantity()));
         }
         Comparator<Run> byValue = Comparator.comparing(Run::value);
         volumes.sort(byValue);
         weights.sort(byValue);
         return new Inputs(volumes, weights, shrinks, types);
+    }
+
+    /** The inner volume less the void-fill reserve, rounded as the score rounds it. */
+    static BigInteger usable(ContainerSpec spec) {
+        BigInteger volume = spec.volume();
+        BigInteger scaled = ContainerCheck.ratioPpm(spec.voidFillReserveRatio());
+        BigInteger reserved = Exact.floorDiv(volume, SCORE_SCALE).multiply(scaled)
+                .add(Exact.floorDiv(Exact.mod(volume, SCORE_SCALE).multiply(scaled), SCORE_SCALE));
+        return volume.subtract(reserved);
     }
 
     private static List<BigInteger> column(List<Type> containers, Function<Type, BigInteger> field) {
@@ -254,7 +273,7 @@ final class Bound {
         return total;
     }
 
-    private static BigInteger count(List<Run> runs) {
+    static BigInteger count(List<Run> runs) {
         BigInteger total = BigInteger.ZERO;
         for (Run run : runs) {
             total = total.add(run.count());
@@ -263,7 +282,7 @@ final class Bound {
     }
 
     /** How many of the smallest values sum to at most {@code capacity}; all of them when unlimited. */
-    private static BigInteger fit(List<Run> runs, BigInteger capacity) {
+    static BigInteger fit(List<Run> runs, BigInteger capacity) {
         if (capacity == null) {
             return count(runs);
         }
@@ -285,7 +304,7 @@ final class Bound {
     }
 
     /** The sum of the {@code count} smallest values. */
-    private static BigInteger smallest(List<Run> runs, BigInteger count) {
+    static BigInteger smallest(List<Run> runs, BigInteger count) {
         BigInteger total = BigInteger.ZERO;
         BigInteger left = count;
         for (Run run : runs) {

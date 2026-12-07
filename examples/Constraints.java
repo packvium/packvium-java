@@ -28,7 +28,7 @@ import java.util.Optional;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.10.0.jar examples/Constraints.java
+ *     java -cp target/packvium-1.11.0.jar examples/Constraints.java
  * </pre>
  *
  * <p>The solver's job is not only to fit boxes. Most real packing rules are refusals -- this

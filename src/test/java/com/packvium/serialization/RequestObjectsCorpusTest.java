@@ -69,7 +69,7 @@ class RequestObjectsCorpusTest {
     private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 144;
+    private static final int SKIPPED = 148;
 
     private static Map<String, String> differentOnPurpose() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -123,6 +123,10 @@ class RequestObjectsCorpusTest {
         cases.put("unsupported-before-units", "an unsupported field has no object form");
         cases.put("unsupported-before-an-item", "an unsupported field has no object form");
         cases.put("container-flat-bag-with-access-directions", "an empty list is how an object leaves the field out");
+        cases.put("container-flat-bag-orientation", "bagOrientation defaults to flat, so a flat bag that names it "
+                + "cannot be told apart from one that does not");
+        cases.put("item-hull-vertices-not-list", "an Item holds its hull vertices as a list of points; a number is "
+                + "not one");
         for (String name : List.of("item-id-number", "item-quantity-text", "item-accepts-stacking-groups-not-list",
                 "container-access-directions-not-list", "effort-limit-text", "item-stacking-group-number",
                 "item-accepts-stacking-groups-entry-number")) {
@@ -175,7 +179,8 @@ class RequestObjectsCorpusTest {
             cases.put(field + "=2^53 as a number", EXACT_LONG);
         }
         for (String name : List.of("item-side-beyond-native-integers", "item-side-vast-mixed-fraction",
-                "item-side-vast-with-a-unit-suffix", "item-side-whole-beyond-exact")) {
+                "item-side-vast-with-a-unit-suffix", "item-side-whole-beyond-exact", "item-side-5000-digits",
+                "item-side-5000-digit-numerator")) {
             cases.put(name, NOT_HELD);
         }
         for (String value : List.of("empty-string", "false", "nonempty-list", "zero")) {

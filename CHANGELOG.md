@@ -4,6 +4,61 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0]
+
+Corresponds to Packvium 1.11.0. Python, PHP, Java, .NET and Go return identical results at the
+same version; Rust and JavaScript return a valid answer at or above the objective floor. Gusseted
+bags may have a bottom gusset and stand up as pouches, and `shipping_cost` and
+`lowest_landed_cost` state a certified bound. Money is held to one ceiling, measures to one
+grammar and a convex hull to 32 vertices, and every ordering is the same in every language.
+Every 1.10.0 request that uses neither an amount past the ceiling nor a spelling only one engine
+read is still valid, and the 1.10.0 API compiles unchanged. Check the behaviour changes under
+*Changed*.
+
+### Added
+
+- **Bottom gussets and standing pouches.** A gusseted bag may declare `bottomGussetDepth` K
+  (`deformable_boundary.bottom_gusset_depth`), at most twice its length, alone or beside
+  `sideGussetDepth`, and then admits a load whose length plus thickness, doubled, is at most
+  twice the flat length plus K. `bagOrientation("standing")` (`orientation: "standing"`) packs the
+  bag upright in a width by thickness by length frame and needs a bottom gusset;
+  `inner_dimensions` still reports the bag as declared. `ResultValidator` checks both loops.
+- **Certified bounds for `shipping_cost` and `lowest_landed_cost`.** Each states
+  `optimality.lower_bound` and the gap: the billed weight from each opened container's tare and
+  dimensional weight and the lightest items it must carry, and the landed charge from the
+  cheapest brackets those weights can fall in. `ResultValidator` recomputes both.
+- **`examples/Checkout.java` and `examples/Fulfilment.java`:** a cart mapped onto a request and
+  read back as parcels, and an order taken from a policy decision through packing and
+  validation to a priced parcel.
+- `Length.exactTicks`, the tick count of a length past a `long`, and `PythonRepr.str`, the text the
+  reference engine prints for a value it could not read.
+
+### Changed
+
+- **One money ceiling, 2^53 - 1 minor units.** A `rate_table` whose top bracket, fuel surcharge
+  included, prices above it is `invalid_request` / `above_maximum` at
+  `/containers/<n>/rate_table`, and a `Container` built with such a `RateTable` is refused alike.
+  A quote refuses the first amount above it, in the order the quote reports its amounts, and a
+  plan revision refuses a box cut to measure priced above it.
+- **One measure grammar.** An exponent (`1e2`), an underscore (`1_00`), non-ASCII digits, a bare
+  `.5` or `5.`, hexadecimal (`0x64`) and a unit word the string form does not know
+  (`100 millimeters`) are refused as `wrong_type`. A run of more than 64 significant digits reads
+  as 10^64, as in every engine, so a long measure written as a string is refused at once instead
+  of in quadratic time.
+- **`hull_vertices` holds at most 32 points;** a longer list is `above_maximum`, before any vertex
+  is read. A malformed vertex is refused with the same text in every engine, and a hull wider
+  than its dimensions names both extents.
+- **Orderings no longer depend on the language.** Equally ranked containers open in code-point
+  order of their ids, so ids such as `"10"` and `"9"` open `"10"` first. Tied policy rules,
+  the unknown keys and forms a policy error lists, the ids `ResultValidator` lists and tariff
+  zones follow code-point order too, where 1.10.0 read a numeric-looking id as a number.
+- **The reason an item was left unpacked reads no clock,** so it no longer changes with host
+  load. Its support check is made once per item type, or once per item when a custom constraint
+  or candidate scorer is registered.
+- **New refusals.** `invalid_request` for a `bottom_gusset_depth` or `orientation` outside a
+  gusseted bag, a standing bag without a bottom gusset, an `orientation` other than `flat` or
+  `standing`, and a bottom gusset past twice the length.
+
 ## [1.10.0]
 
 Corresponds to Packvium 1.10.0. Python, PHP, Java, .NET and Go return identical results at the

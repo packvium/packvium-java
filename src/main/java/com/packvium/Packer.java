@@ -141,7 +141,7 @@ public final class Packer {
         if (solutionScorer.isPresent()) {
             return Optional.empty();
         }
-        return ObjectiveBounds.forRequest(request.instances(), request.containers(), config.objective());
+        return ObjectiveBounds.forRequest(request.instances(), request.containers(), config.objective(), config);
     }
 
     private PackingResult rank(RawSolution raw, PackingRequest request, List<StartRecord> records,

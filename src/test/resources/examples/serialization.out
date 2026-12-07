@@ -35,4 +35,4 @@ two wedges in one crate: feasible, orientations ["LWH","-L-W+H"]
 fields this engine refuses by name: none
   sending one anyway: unsupported_feature: the Java engine does not yet implement container.pallet_overhang_limit+axles; t
 
-the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.10.0.jar
+the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.11.0.jar

@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.packvium.algorithm.ObjectiveBounds.NormalisedContainer;
 import com.packvium.algorithm.ObjectiveBounds.NormalisedInstance;
+import com.packvium.config.PackingConfig;
+import com.packvium.config.SolverProfile;
 import com.packvium.domain.Container;
 import com.packvium.domain.Dimensions;
 import com.packvium.domain.Item;
+import com.packvium.domain.ItemInstance;
 import com.packvium.domain.PackingRequest;
 import com.packvium.domain.ShapeType;
 import com.packvium.serialization.JsonReader;
@@ -28,6 +31,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /** Expected vectors and refusals were produced by the PHP engine at tag v1.0.0. */
@@ -132,12 +136,129 @@ class ObjectiveBoundsTest {
         assertEquals(result.get("score"), ((Map<?, ?>) result.get("optimality")).get("lower_bound"));
     }
 
+    /** The billed key needs the configuration's divisor; without one there is no number to bound. */
     @Test
-    void anObjectiveTheBoundDoesNotCoverIsAnsweredWithoutOne() {
-        Map<String, Object> result = RequestPacker.pack(JsonReader.parse(
-                eightCubes("\"objective\": \"shipping_cost\", \"dimensional_weight_divisor\": 5000")));
-        assertEquals("feasible", result.get("status"));
-        assertEquals(Map.of("code", "not_proven"), result.get("optimality"));
+    void aBilledObjectiveWithoutItsDivisorGetsNone() {
+        List<Container> box = List.of(Container.builder("box", Dimensions.mm(30, 30, 30)).build());
+        List<ItemInstance> items = new PackingRequest(
+                List.of(Item.builder("i", Dimensions.mm(10, 10, 10)).quantity(2).build()), box).instances();
+        for (String objective : List.of("shipping_cost", "lowest_landed_cost")) {
+            assertTrue(ObjectiveBounds.forRequest(items, box, objective).isEmpty(), objective);
+            assertTrue(ObjectiveBounds.forRequest(items, box, objective,
+                    PackingConfig.builder(SolverProfile.BALANCED).objective(objective).build()).isEmpty(), objective);
+        }
+    }
+
+    /**
+     * A 200 x 100 x 100 mm box at 5000 cm/kg is 0.4 kg dimensional; two 1 kg bricks and a 300 g
+     * tare bill 2.3 kg actual, so the bound is the actual weight, and attained.
+     */
+    @Test
+    void shippingCostBillsAtLeastTheFloorAndAtLeastTarePlusPayload() {
+        Map<String, Object> result = billed("shipping_cost", """
+                [{"id": "box", "tare_weight": "300 g",
+                  "inner_dimensions": {"length": "200", "width": "100", "height": "100"}}]""", brick(2, 1000));
+        assertEquals(List.of(0L, 2300 * Weight.TICKS_PER_G), lowerBound(result).subList(0, 2));
+        assertEquals("optimal", result.get("status"));
+    }
+
+    /** A 400 mm cube is 12.8 kg dimensional at 5000 cm/kg, above one light brick and its tare. */
+    @Test
+    void shippingCostTakesTheDimensionalFloorWhenTheBoxIsBulky() {
+        Map<String, Object> result = billed("shipping_cost", """
+                [{"id": "bulky", "inner_dimensions": {"length": "400", "width": "400", "height": "400"}}]""",
+                brick(1, 100));
+        assertEquals(12800 * Weight.TICKS_PER_G, lowerBound(result).get(1));
+    }
+
+    /**
+     * Two 1000 g bricks cannot share a 1500 g bracket, so two containers pay it twice: the item
+     * cover says 200, which the weight cover alone (134) and the count term (100) miss.
+     */
+    @Test
+    void landedCostSeesThatTwoBricksCannotShareABracket() {
+        Map<String, Object> result = billed("lowest_landed_cost", """
+                [{"id": "snug-dear", "inner_dimensions": {"length": "200", "width": "100", "height": "100"},
+                  "rate_table": {"weight_brackets_g": [20000], "prices_minor": [5000]}},
+                 {"id": "unit-cheap", "inner_dimensions": {"length": "100", "width": "100", "height": "100"},
+                  "rate_table": {"weight_brackets_g": [1500], "prices_minor": [100]}}]""", brick(2, 1000));
+        assertEquals(List.of(0L, 200L), lowerBound(result).subList(0, 2));
+        assertEquals(200L, ((List<?>) result.get("score")).get(1));
+    }
+
+    /**
+     * The scene's billed cases, from the corpus and hand-checked examples. Each container carries
+     * what a carrier bills -- {@code tare}, {@code dimensional} as a decimal string and
+     * {@code brackets} as {@code [bound ticks as a string, charge]} -- so the check is about the
+     * arithmetic over those numbers; deriving them from a request is asserted above. Runs when
+     * {@code PACKVIUM_TAG_ROOT} names a checkout at v1.11.0 or later.
+     */
+    @Test
+    void matchesTheSharedBilledVectors() throws IOException {
+        String root = System.getenv("PACKVIUM_TAG_ROOT");
+        assumeTrue(root != null, "PACKVIUM_TAG_ROOT not set");
+        Path bounds = Path.of(root, "conformance", "scene", "objective-bounds.json");
+        assumeTrue(Files.exists(bounds), "no objective-bounds data at the tag");
+        Map<?, ?> document = (Map<?, ?>) JsonReader.parse(Files.readString(bounds, StandardCharsets.UTF_8));
+        assumeTrue(document.get("billed") instanceof List<?>, "no billed cases before v1.11.0");
+        List<?> billed = (List<?>) document.get("billed");
+        assertTrue(billed.size() > 14, "the scene carries too few billed cases");
+        for (Object raw : billed) {
+            Map<?, ?> scenario = (Map<?, ?>) raw;
+            String name = scenario.get("objective") + " " + scenario.get("fixture");
+            List<NormalisedInstance> instances = instances(scenario);
+            List<NormalisedContainer> containers = containers(scenario);
+            assertArrayEquals(longs(scenario.get("bounds")), ObjectiveBounds.fromNormalised(instances, containers),
+                    name);
+            String objective = (String) scenario.get("objective");
+            List<Billing> billings = billings(scenario);
+            if (scenario.get("vector") == null) {
+                assertThrows(BoundWithheldException.class,
+                        () -> ObjectiveBounds.objectiveVector(instances, containers, objective, billings), name);
+            } else {
+                assertArrayEquals(longs(scenario.get("vector")),
+                        ObjectiveBounds.objectiveVector(instances, containers, objective, billings), name);
+            }
+        }
+    }
+
+    private static List<Billing> billings(Map<?, ?> scenario) {
+        List<Billing> billings = new ArrayList<>();
+        for (Object entry : (List<?>) scenario.get("containers")) {
+            Map<?, ?> container = (Map<?, ?>) entry;
+            List<Billing.Bracket> brackets = new ArrayList<>();
+            for (Object bracket : (List<?>) container.get("brackets")) {
+                List<?> pair = (List<?>) bracket;
+                brackets.add(new Billing.Bracket(new BigInteger(pair.get(0).toString()),
+                        pair.get(1) == null ? OptionalLong.empty() : OptionalLong.of((Long) pair.get(1))));
+            }
+            billings.add(new Billing(new BigInteger(container.get("tare").toString()),
+                    new BigInteger(container.get("dimensional").toString()), brackets));
+        }
+        return billings;
+    }
+
+    private static long[] longs(Object values) {
+        return ((List<?>) values).stream().mapToLong(value -> (Long) value).toArray();
+    }
+
+    /** One billed request, packed by the exhaustive profile at 5000 cm/kg. */
+    private static Map<String, Object> billed(String objective, String containers, String items) {
+        return RequestPacker.pack(JsonReader.parse("""
+                {"configuration": {"objective": "%s", "dimensional_weight_divisor": 5000,
+                                   "dimensional_weight_length_unit": "cm", "dimensional_weight_weight_unit": "kg",
+                                   "solver_profile": "exact_small"},
+                 "containers": %s, "items": %s}""".formatted(objective, containers, items)));
+    }
+
+    private static String brick(int quantity, int grams) {
+        return """
+                [{"id": "brick", "quantity": %d, "weight": "%d g",
+                  "dimensions": {"length": "100", "width": "100", "height": "100"}}]""".formatted(quantity, grams);
+    }
+
+    private static List<?> lowerBound(Map<String, Object> result) {
+        return (List<?>) ((Map<?, ?>) result.get("optimality")).get("lower_bound");
     }
 
     private static String eightCubes(String configuration) {

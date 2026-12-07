@@ -1,6 +1,7 @@
 package com.packvium.policy;
 
 import com.packvium.support.PhpArrays;
+import com.packvium.support.SortKey;
 import com.packvium.constraint.PlacementConstraint;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -35,8 +36,8 @@ public record PolicyRuleSet(List<PolicyRule> rules) {
         if (!PhpValues.isArray(raw)) {
             throw new PolicyException("policy must be an object");
         }
-        List<String> unknown = PhpValues.sorted(
-                PhpValues.keys(raw).stream().filter(key -> !KEYS.contains(key)).toList());
+        List<String> unknown = PhpValues.keys(raw).stream().filter(key -> !KEYS.contains(key))
+                .sorted(SortKey::compareCodePoints).toList();
         if (!unknown.isEmpty()) {
             throw new PolicyException("policy has unknown keys: " + String.join(", ", unknown));
         }
@@ -82,11 +83,11 @@ public record PolicyRuleSet(List<PolicyRule> rules) {
         List<PolicyRule> resolved = new ArrayList<>(latest.values());
         // Citation order, not evaluation order: the first rule that rejects a candidate is the
         // one cited, so sorting here is what makes the citation deterministic. Ties go to the
-        // smallest id -- never to insertion order, which would follow the order the caller
-        // happened to write.
+        // smallest id in code-point order -- never to insertion order, which would follow the
+        // order the caller happened to write, and never numerically.
         resolved.sort((a, b) -> {
             int byPriority = Long.compare(b.priority(), a.priority());
-            return byPriority != 0 ? byPriority : PhpValues.compare(a.id(), b.id());
+            return byPriority != 0 ? byPriority : SortKey.compareCodePoints(a.id(), b.id());
         });
         return resolved;
     }

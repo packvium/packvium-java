@@ -157,7 +157,7 @@ final class ObjectiveCheck {
     }
 
     /** {@code floor(volume * weight ticks per unit / (length ticks per unit ^ 3 * divisor))}. */
-    private static BigInteger dimensionalWeight(List<BigInteger> size, BigInteger divisor, String lengthUnit,
+    static BigInteger dimensionalWeight(List<BigInteger> size, BigInteger divisor, String lengthUnit,
             String weightUnit) {
         BigInteger length = Units.perUnit(Units.LENGTH, lengthUnit);
         BigInteger weight = Units.perUnit(Units.WEIGHT, weightUnit);

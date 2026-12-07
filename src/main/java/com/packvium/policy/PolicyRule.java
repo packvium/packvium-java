@@ -1,5 +1,6 @@
 package com.packvium.policy;
 
+import com.packvium.support.SortKey;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,7 +39,7 @@ public record PolicyRule(
             }
         }
         if (named.size() != 1) {
-            List<String> forms = PhpValues.sorted(new ArrayList<>(FORMS.keySet()));
+            List<String> forms = FORMS.keySet().stream().sorted(SortKey::compareCodePoints).toList();
             throw new PolicyException(
                     where + " must name exactly one rule form (" + String.join(", ", forms) + "), not " + named.size());
         }
@@ -71,7 +72,8 @@ public record PolicyRule(
             throw new PolicyException(where + " must be an object");
         }
         List<String> present = PhpValues.keys(raw);
-        List<String> unknown = PhpValues.sorted(present.stream().filter(key -> !keys.contains(key)).toList());
+        List<String> unknown = present.stream().filter(key -> !keys.contains(key)).sorted(SortKey::compareCodePoints)
+                .toList();
         if (!unknown.isEmpty()) {
             throw new PolicyException(where + " has unknown keys: " + String.join(", ", unknown));
         }

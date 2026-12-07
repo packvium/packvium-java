@@ -1,5 +1,6 @@
 package com.packvium.domain;
 
+import com.packvium.support.ObjectRefusal;
 import com.packvium.support.SortKey;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -31,6 +32,12 @@ import java.util.TreeMap;
 public final class HullShape {
     /** Smallest number of vertices that can enclose a volume. */
     public static final int MINIMUM_VERTICES = 4;
+
+    /**
+     * Most vertices an item's hull may list. Refused at admission, before any per-vertex work, so a
+     * request cannot make the hull checks cost what it chooses.
+     */
+    public static final int MAXIMUM_VERTICES = 32;
 
     /**
      * Largest vertex coordinate a hull may carry, in ticks -- 6.25 m. Below it every separating
@@ -174,6 +181,13 @@ public final class HullShape {
             out.add(new Vertex(vertex[0] - low[0], vertex[1] - low[1], vertex[2] - low[2]));
         }
         return List.copyOf(out);
+    }
+
+    /** Refuses a hull listing more than {@link #MAXIMUM_VERTICES} vertices; reads only the count. O(1). */
+    public static void admitVertexCount(int count) {
+        if (count > MAXIMUM_VERTICES) {
+            throw new ObjectRefusal("above_maximum", "hull_vertices must have at most " + MAXIMUM_VERTICES + " vertices");
+        }
     }
 
     /**

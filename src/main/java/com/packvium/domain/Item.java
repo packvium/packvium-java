@@ -155,6 +155,8 @@ public record Item(
     private static Optional<List<Vertex>> admitShape(ShapeType shapeType, Optional<List<Vertex>> hullVertices,
             Optional<Long> ratioPpm, Optional<Long> limitKpa, Dimensions dimensions,
             Optional<Length> nestingHeight) {
+        // First, so an oversized hull is refused before any per-vertex work runs.
+        hullVertices.ifPresent(vertices -> HullShape.admitVertexCount(vertices.size()));
         // The value's own floor first, as the JSON rules check it before the shape.
         if (limitKpa.isPresent() && limitKpa.get() < 0) {
             throw new ObjectRefusal("below_minimum", "max_compression_pressure_kpa cannot be negative");
@@ -203,7 +205,10 @@ public record Item(
             // `dimensions` stays the broad phase and the candidate envelope, so a hull poking out
             // of it would be collision-tested against space the solver never reserved.
             if (extent[1].component(axis) - extent[0].component(axis) > declared[axis]) {
-                throw new ObjectRefusal("invalid_value", "hull_vertices span does not fit inside dimensions");
+                throw new ObjectRefusal("invalid_value", "hull_vertices span " + PythonRepr.integers(List.of(
+                        extent[1].x() - extent[0].x(), extent[1].y() - extent[0].y(), extent[1].z() - extent[0].z()))
+                        + " does not fit inside dimensions " + PythonRepr.integers(List.of(declared[0], declared[1],
+                        declared[2])));
             }
         }
         return vertices;

@@ -150,13 +150,21 @@ public record Dimensions(Length length, Length width, Length height) {
      * names both explicitly rather than the library guessing one. The quotient is truncated.
      */
     public Weight dimensionalWeight(long divisor, String lengthUnit, String weightUnit) {
+        return new Weight(dimensionalWeightTicks(divisor, lengthUnit, weightUnit).longValueExact());
+    }
+
+    /**
+     * {@link #dimensionalWeight} in weight ticks, unnarrowed: a lower bound must carry a size whose
+     * weight no {@code long} holds as far as its own ceiling, which then withholds it.
+     */
+    public BigInteger dimensionalWeightTicks(long divisor, String lengthUnit, String weightUnit) {
         if (divisor <= 0) {
             throw new IllegalArgumentException("divisor must be positive");
         }
         BigInteger lengthTicksPerUnit = BigInteger.valueOf(Length.multiplier(lengthUnit));
         BigInteger numerator = volume().multiply(BigInteger.valueOf(Weight.multiplier(weightUnit)));
         BigInteger denominator = lengthTicksPerUnit.pow(3).multiply(BigInteger.valueOf(divisor));
-        return new Weight(numerator.divide(denominator).longValueExact());
+        return numerator.divide(denominator);
     }
 
     public Map<String, Object> toMap(String unit) {

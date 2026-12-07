@@ -1,5 +1,6 @@
 package com.packvium.policy;
 
+import com.packvium.support.SortKey;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,8 +35,8 @@ public record ShipmentContext(
         if (!PhpValues.isArray(raw)) {
             throw new PolicyException(where + " must be an object");
         }
-        List<String> unknown = PhpValues.sorted(
-                PhpValues.keys(raw).stream().filter(key -> !FACTS.contains(key)).toList());
+        List<String> unknown = PhpValues.keys(raw).stream().filter(key -> !FACTS.contains(key))
+                .sorted(SortKey::compareCodePoints).toList();
         if (!unknown.isEmpty()) {
             throw new PolicyException(where + " names unknown shipment facts: " + String.join(", ", unknown));
         }

@@ -1,6 +1,7 @@
 package com.packvium.commerce.rating;
 
 import com.packvium.support.Arithmetic;
+import java.math.BigInteger;
 import java.util.Optional;
 
 /**
@@ -37,5 +38,14 @@ public record AccessorialCharge(String accessorialId, Optional<Long> flatChargeM
             return flatChargeMinor.get();
         }
         return Arithmetic.mulDivCeil(baseChargeMinor, permilleOfBase.orElseThrow(), 1000);
+    }
+
+    /** {@link #chargeMinor} over unbounded integers, for a quote that checks its own ceiling. O(1). */
+    BigInteger exactChargeMinor(BigInteger baseChargeMinor) {
+        if (flatChargeMinor.isPresent()) {
+            return BigInteger.valueOf(flatChargeMinor.get());
+        }
+        return CarrierRegistry.ceilingDivide(baseChargeMinor.multiply(BigInteger.valueOf(permilleOfBase.orElseThrow())),
+                1000);
     }
 }

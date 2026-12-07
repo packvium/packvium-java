@@ -112,12 +112,9 @@ final class ContainerCheck {
             issues.add(new ResultIssue("achieved_dimensions_mismatch", packedId + ": reported " + optionalTuple(stated)
                     + ", computed " + PyFormat.intTuple(extent)));
         }
-        BigInteger lengthGirth = extent.get(0).add(extent.get(2));
-        BigInteger widthGirth = extent.get(1).add(extent.get(2));
-        if (spec.flatBag() && (lengthGirth.compareTo(spec.inner().get(0)) > 0 || widthGirth.compareTo(spec.girthWidth()) > 0)) {
-            issues.add(new ResultIssue("bag_girth_exceeded", packedId + ": a + c = " + lengthGirth + ", b + c = "
-                    + widthGirth + ", flat size " + spec.inner().get(0) + " x " + spec.inner().get(1)
-                    + (spec.sideGusset().signum() != 0 ? ", side gusset " + spec.sideGusset() : "")));
+        String breach = spec.flatBag() ? spec.girthBreach(extent.get(0), extent.get(1), extent.get(2)) : null;
+        if (breach != null) {
+            issues.add(new ResultIssue("bag_girth_exceeded", packedId + ": " + breach));
         }
         packedId.verify();
     }

@@ -70,12 +70,12 @@ final class Spec {
                 Units.toTicks(Json.at(limit, "width"), unit, Units.LENGTH), declared.get(0), declared.get(1));
     }
 
-    /** A gusseted bag's side gusset depth in ticks, else 0. */
-    private static BigInteger sideGusset(Object boundary, String unit) {
-        if (boundary == null || Json.get(boundary, "side_gusset_depth") == null) {
+    /** A gusseted bag's side or bottom gusset depth in ticks, else 0. */
+    private static BigInteger gusset(Object boundary, String name, String unit) {
+        if (boundary == null || Json.get(boundary, name) == null) {
             return BigInteger.ZERO;
         }
-        return Units.toTicks(Json.at(boundary, "side_gusset_depth"), unit, Units.LENGTH);
+        return Units.toTicks(Json.at(boundary, name), unit, Units.LENGTH);
     }
 
     /**
@@ -104,7 +104,11 @@ final class Spec {
             Object machine = Json.get(raw, "made_to_measure");
             Object boundary = Json.get(raw, "deformable_boundary");
             boolean flatBag = boundary != null;
+            boolean standing = flatBag && Json.isText(Json.get(boundary, "orientation"), "standing");
             List<BigInteger> declared = Units.dimensions(Json.at(raw, "inner_dimensions"), unit);
+            if (standing) {
+                declared = List.of(declared.get(1), declared.get(2), declared.get(0));
+            }
             ContainerSpec.Deck deck = deck(declared, Json.get(raw, "pallet_overhang_limit"), unit);
             ContainerSpec spec = new ContainerSpec(
                     id,
@@ -125,7 +129,9 @@ final class Spec {
                     Json.get(raw, "rate_table"),
                     accessDirections(raw),
                     flatBag,
-                    sideGusset(boundary, unit),
+                    gusset(boundary, "side_gusset_depth", unit),
+                    gusset(boundary, "bottom_gusset_depth", unit),
+                    standing,
                     flatBag || machine != null || deck != null,
                     machine == null ? null : machine(machine, unit),
                     deck);
