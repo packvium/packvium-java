@@ -19,7 +19,7 @@ import static com.packvium.commerce.Commerce.quote;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.11.0.jar examples/Fulfilment.java
+ *     java -cp target/packvium-1.12.0.jar examples/Fulfilment.java
  * </pre>
  *
  * <p>Checkout.java maps a cart onto a request and reads the parcels back. A warehouse needs more

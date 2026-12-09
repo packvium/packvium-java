@@ -112,7 +112,7 @@ final class MeasureParser {
     private long exactly(String value, long unitMultiplier, Rounding rounding) {
         RationalParser.ExactTicks ticks = RationalParser.exactScaled(value, unitMultiplier, rounding);
         if (ticks.negative()) {
-            throw new ObjectRefusal("negative_measure", quantity + " cannot be negative");
+            throw negative();
         }
         if (ticks.magnitude().bitLength() >= Long.SIZE) {
             throw new IllegalArgumentException(OUT_OF_RANGE);
@@ -121,14 +121,24 @@ final class MeasureParser {
     }
 
     /**
-     * A negative amount is refused as negative before its tick count is computed, so one past the
-     * 64-bit range is still named for its sign, as the Python engine's unbounded integers name it.
+     * The sign is judged on the rounded tick count, as the reference judges it: a negative amount
+     * that rounds to no tick reads as zero. A negative whole amount is refused before its tick
+     * count is computed, so one past the 64-bit range is still named for its sign; a negative
+     * fraction that overflows is re-read exactly by {@link #scaled}.
      */
     private long signed(Rational amount, long unitMultiplier, Rounding rounding) {
-        if (amount.numerator() < 0) {
-            throw new ObjectRefusal("negative_measure", quantity + " cannot be negative");
+        if (amount.numerator() < 0 && amount.denominator() == 1) {
+            throw negative();
         }
-        return RationalParser.scaled(amount, unitMultiplier, rounding);
+        long ticks = RationalParser.scaled(amount, unitMultiplier, rounding);
+        if (ticks < 0) {
+            throw negative();
+        }
+        return ticks;
+    }
+
+    private ObjectRefusal negative() {
+        return new ObjectRefusal("negative_measure", quantity + " cannot be negative");
     }
 
     private static boolean isFloat(Object value) {

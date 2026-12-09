@@ -480,13 +480,14 @@ final class Stacking {
                     due.add(index);
                 }
             });
+            ExitBlockers exits = new ExitBlockers(due, entries, present, container, directions);
             while (!due.isEmpty()) {
                 Integer chosen = null;
                 for (int item : due) {
                     if (graph.directAbove().get(item).stream().anyMatch(present::contains)) {
                         continue;
                     }
-                    if (hasClearExit(item, entries, present, container, directions)
+                    if (exits.hasClearExit(item)
                             && (chosen == null || Json.compare(entries.get(item).id(), entries.get(chosen).id()) < 0)) {
                         chosen = item;
                     }
@@ -501,28 +502,65 @@ final class Stacking {
                 }
                 present.remove(chosen);
                 due.remove(chosen);
+                exits.remove(entries.get(chosen).envelope(), due);
             }
         }
     }
 
     private static final List<String> EXITS = Spec.EXIT_DIRECTIONS;
 
-    private static boolean hasClearExit(int item, List<Entry> entries, Set<Integer> present, List<BigInteger> container,
-            List<String> directions) {
-        for (String direction : directions) {
-            Cuboid region = sweptRegion(entries.get(item).envelope(), container, direction);
-            boolean blocked = false;
-            for (int other : present) {
-                if (other != item && region.intersects(entries.get(other).envelope())) {
-                    blocked = true;
-                    break;
+    /**
+     * How many present items stand in each exit of every item due at the current stop. Taking an
+     * item out lowers the counts it was part of instead of re-testing every due item against every
+     * present one; an exit that is clear stays clear, so each verdict is the one a fresh sweep of
+     * every present item would give. O(|due| * n * d) once per stop, then O(|due| * d) per removal:
+     * O(n^2 * d) over a route for n items and d exits, where re-testing cost O(n^3 * d).
+     */
+    private static final class ExitBlockers {
+        private final Map<Integer, List<Cuboid>> regions = new HashMap<>();
+        private final Map<Integer, int[]> blockers = new HashMap<>();
+
+        ExitBlockers(Set<Integer> due, List<Entry> entries, Set<Integer> present, List<BigInteger> container,
+                List<String> directions) {
+            for (int item : due) {
+                Cuboid envelope = entries.get(item).envelope();
+                List<Cuboid> itemRegions = new ArrayList<>(directions.size());
+                int[] counts = new int[directions.size()];
+                for (int direction = 0; direction < directions.size(); direction++) {
+                    Cuboid region = sweptRegion(envelope, container, directions.get(direction));
+                    itemRegions.add(region);
+                    for (int other : present) {
+                        if (other != item && region.intersects(entries.get(other).envelope())) {
+                            counts[direction]++;
+                        }
+                    }
                 }
-            }
-            if (!blocked) {
-                return true;
+                regions.put(item, itemRegions);
+                blockers.put(item, counts);
             }
         }
-        return false;
+
+        boolean hasClearExit(int item) {
+            for (int count : blockers.get(item)) {
+                if (count == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** {@code removed} left the container: every exit of {@code due} it stood in is one blocker lighter. */
+        void remove(Cuboid removed, Set<Integer> due) {
+            for (int item : due) {
+                List<Cuboid> itemRegions = regions.get(item);
+                int[] counts = blockers.get(item);
+                for (int direction = 0; direction < counts.length; direction++) {
+                    if (itemRegions.get(direction).intersects(removed)) {
+                        counts[direction]--;
+                    }
+                }
+            }
+        }
     }
 
     private static Cuboid sweptRegion(Cuboid envelope, List<BigInteger> container, String direction) {

@@ -60,45 +60,26 @@ public final class UnloadingDependencyGraph {
 
     /**
      * A concrete order placements could be removed in, starting from the full load, without
-     * ever moving a still-present placement out of the way first. O(n^3 * d): n steps, each
-     * testing up to n candidates against n others in d directions.
+     * ever moving a still-present placement out of the way first. Deterministic: each step takes
+     * the lowest removable index, not arbitrary iteration order. O(n^2 * d) for n placements and d
+     * directions, through {@link RemovalSearch}.
      */
     public static List<Integer> safeRemovalOrder(List<AxisAlignedBox> boxes, Dimensions container,
             List<String> directions) {
         SequenceGeometry.validated(directions);
-        Map<Integer, Set<Integer>> dependsOn = build(boxes).dependsOn();
-        Set<Integer> present = DependencyMaps.allIndexes(boxes.size());
+        RemovalSearch search = new RemovalSearch(boxes, container, directions);
+        List<Integer> indexes = List.copyOf(DependencyMaps.allIndexes(boxes.size()));
         List<Integer> order = new ArrayList<>();
-        while (!present.isEmpty()) {
-            Optional<Integer> chosen = lowestRemovable(present, present, dependsOn, boxes, container, directions);
+        while (!search.present().isEmpty()) {
+            Optional<Integer> chosen = search.nextRemovable(indexes);
             if (chosen.isEmpty()) {
-                throw new SequenceError(new ArrayList<>(present));
+                throw new SequenceError(new ArrayList<>(search.present()));
             }
             order.add(chosen.get());
-            present.remove(chosen.get());
+            search.remove(chosen.get());
         }
         replayRemovalOrder(boxes, container, order, directions);
         return List.copyOf(order);
-    }
-
-    /**
-     * Deterministic: the lowest index among this step's removable candidates, not arbitrary
-     * iteration order. Candidates are tried lowest first and the first removable one is taken, so
-     * the sweep test runs only until it succeeds.
-     */
-    private static Optional<Integer> lowestRemovable(Set<Integer> candidates, Set<Integer> remaining,
-            Map<Integer, Set<Integer>> dependsOn, List<AxisAlignedBox> boxes, Dimensions container,
-            List<String> directions) {
-        for (int index : new TreeSet<>(candidates)) {
-            if (!Collections.disjoint(dependsOn.getOrDefault(index, Set.of()), remaining)) {
-                continue;
-            }
-            if (SequenceGeometry.clearDirection(index, boxes.get(index), boxes, remaining, container, directions)
-                    .isPresent()) {
-                return Optional.of(index);
-            }
-        }
-        return Optional.empty();
     }
 
     public static List<Integer> safeRouteRemovalOrder(List<AxisAlignedBox> boxes, List<Optional<Long>> stops,
@@ -115,8 +96,7 @@ public final class UnloadingDependencyGraph {
     public static List<Integer> safeRouteRemovalOrder(List<AxisAlignedBox> boxes, List<Optional<Long>> stops,
             Dimensions container, List<String> directions) {
         SequenceGeometry.validated(directions);
-        Map<Integer, Set<Integer>> dependsOn = build(boxes).dependsOn();
-        Set<Integer> remaining = DependencyMaps.allIndexes(boxes.size());
+        RemovalSearch search = new RemovalSearch(boxes, container, directions);
         List<Integer> order = new ArrayList<>();
         TreeSet<Long> sortedStops = new TreeSet<>();
         for (Optional<Long> stop : stops) {
@@ -124,18 +104,20 @@ public final class UnloadingDependencyGraph {
         }
         for (long stop : sortedStops) {
             Set<Integer> due = new LinkedHashSet<>();
-            for (int index : remaining) {
+            for (int index : search.present()) {
                 if (stopAt(stops, index).filter(value -> value == stop).isPresent()) {
                     due.add(index);
                 }
             }
             while (!due.isEmpty()) {
-                Optional<Integer> chosen = lowestRemovable(due, remaining, dependsOn, boxes, container, directions);
+                // Deterministic: the lowest index among this step's candidates, not arbitrary
+                // iteration order.
+                Optional<Integer> chosen = search.nextRemovable(due);
                 if (chosen.isEmpty()) {
                     throw new RouteSequenceError(stop, new ArrayList<>(due));
                 }
                 order.add(chosen.get());
-                remaining.remove(chosen.get());
+                search.remove(chosen.get());
                 due.remove(chosen.get());
             }
         }

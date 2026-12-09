@@ -69,7 +69,7 @@ class RequestObjectsCorpusTest {
     private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 148;
+    private static final int SKIPPED = 150;
 
     private static Map<String, String> differentOnPurpose() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -180,7 +180,7 @@ class RequestObjectsCorpusTest {
         }
         for (String name : List.of("item-side-beyond-native-integers", "item-side-vast-mixed-fraction",
                 "item-side-vast-with-a-unit-suffix", "item-side-whole-beyond-exact", "item-side-5000-digits",
-                "item-side-5000-digit-numerator")) {
+                "item-side-5000-digit-numerator", "item-length-json-number-1e21", "item-weight-json-number-beyond-i64")) {
             cases.put(name, NOT_HELD);
         }
         for (String value : List.of("empty-string", "false", "nonempty-list", "zero")) {

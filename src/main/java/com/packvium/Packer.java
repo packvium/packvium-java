@@ -15,6 +15,7 @@ import com.packvium.domain.PackedContainer;
 import com.packvium.domain.PackingRequest;
 import com.packvium.domain.PalletOverhang;
 import com.packvium.domain.Placement;
+import com.packvium.domain.UnpackedItem;
 import com.packvium.extension.ExtensionRegistry;
 import com.packvium.objective.LandedCostSolutionScorer;
 import com.packvium.objective.ObjectiveRegistry;
@@ -32,6 +33,7 @@ import com.packvium.validation.IndependentSolutionValidator;
 import com.packvium.validation.ValidationIssue;
 import com.packvium.validation.ValidationReport;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -112,9 +114,13 @@ public final class Packer {
         PortfolioRun portfolio = orchestrator.solvePortfolio(fixed.free(), request.containers(), config, deadline,
                 fixed.containers());
         SolutionScorer scorer = solutionScorer.orElseGet(() -> ObjectiveRegistry.resolve(config.objective(), config));
+        Map<String, Long> requestOrder = new HashMap<>();
+        for (int index = 0; index < request.items().size(); index++) {
+            requestOrder.put(request.items().get(index).id(), (long) index);
+        }
         List<PackingResult> ranked = new ArrayList<>();
         for (RawSolution raw : portfolio.solutions()) {
-            ranked.add(rank(raw, request, portfolio.starts(), scorer, deadline, objectiveBound));
+            ranked.add(rank(raw, request, portfolio.starts(), scorer, deadline, objectiveBound, requestOrder));
         }
         ranked = StableSorter.sortBy(ranked, result -> SortKey.of(
                 result.status() == PackingStatus.INVALID_RESULT ? 1L : 0L,
@@ -145,7 +151,7 @@ public final class Packer {
     }
 
     private PackingResult rank(RawSolution raw, PackingRequest request, List<StartRecord> records,
-            SolutionScorer scorer, Deadline deadline, Optional<long[]> objectiveBound) {
+            SolutionScorer scorer, Deadline deadline, Optional<long[]> objectiveBound, Map<String, Long> requestOrder) {
         List<Long> score = scorer.score(raw).components();
         PackingStatus status = status(raw);
         List<String> warnings = new ArrayList<>();
@@ -176,8 +182,19 @@ public final class Packer {
         if (raw.unpacked().isEmpty() && optimality.containsKey("lower_bound") && !optimality.containsKey("gap_key")) {
             status = PackingStatus.OPTIMAL;
         }
-        return PackingResult.of(status, raw.containers(), raw.unpacked(), report, score, warnings, termination,
-                config.objective(), optimality);
+        return PackingResult.of(status, raw.containers(), inRequestOrder(raw.unpacked(), requestOrder), report, score,
+                warnings, termination, config.objective(), optimality);
+    }
+
+    /**
+     * {@code unpacked} in the order the request listed the items, each item's instances by number.
+     * Every engine reports this order, whichever search left the items out and in whichever order
+     * it gave up on them; which instances are left out is the search's own. O(u log u) for u
+     * unpacked instances.
+     */
+    private static List<UnpackedItem> inRequestOrder(List<UnpackedItem> unpacked, Map<String, Long> requestOrder) {
+        return StableSorter.sortBy(unpacked, entry -> SortKey.of(requestOrder.get(entry.instance().item().id()),
+                entry.instance().sequence()));
     }
 
     /**

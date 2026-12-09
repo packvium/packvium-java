@@ -13,10 +13,13 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * The request schema's rules, walked over the decoded JSON before any model is built.
@@ -101,6 +104,7 @@ public final class RequestRules {
         }
         requireUniqueIds(identifiers(containers), "containers");
         totalWeight(items, containers, unit);
+        totalMoney(items, containers, unit);
     }
 
     /** The RFC 6901 pointer to one member, escaping {@code ~} and {@code /} in its name. */
@@ -610,6 +614,78 @@ public final class RequestRules {
         totalWeightTicks(weights, tares);
     }
 
+    /**
+     * The most money the containers {@code itemCount} items can open could sum to in a packing
+     * score, against 2^53 - 1: container cost first, then the landed charge. An opened container
+     * holds at least one item, so at most {@code itemCount} open; the dearest types fill that count
+     * first, up to their quantity, and types that tie keep their request order. The bound reads only
+     * the request, so whether a request is refused never depends on which packing an engine found.
+     * Over unbounded integers, since a quantity and a price near 2^53 multiply past a {@code long}.
+     * Shared with the object path. O(c log c) for c container types.
+     */
+    static void totalMoneyMinor(BigInteger itemCount, List<ContainerMoney> containers) {
+        List<Map.Entry<Function<ContainerMoney, BigInteger>, String>> passes = List.of(
+                Map.entry(ContainerMoney::cost, "must cost"), Map.entry(ContainerMoney::landed, "must bill"));
+        for (Map.Entry<Function<ContainerMoney, BigInteger>, String> pass : passes) {
+            Function<ContainerMoney, BigInteger> money = pass.getKey();
+            List<ContainerMoney> dearestFirst = new ArrayList<>(containers);
+            dearestFirst.sort(Comparator.comparing(money).reversed());
+            BigInteger remaining = itemCount;
+            BigInteger total = BigInteger.ZERO;
+            for (ContainerMoney container : dearestFirst) {
+                if (remaining.signum() == 0) {
+                    break;
+                }
+                BigInteger opened = container.quantity().map(BigInteger::valueOf).map(remaining::min).orElse(remaining);
+                total = total.add(opened.multiply(money.apply(container)));
+                remaining = remaining.subtract(opened);
+            }
+            if (total.compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
+                throw refuse("above_maximum", "/containers", pass.getValue() + " at most "
+                        + CanonicalJson.MAX_EXACT_MAGNITUDE + " minor units in all across the containers the items can open");
+            }
+        }
+    }
+
+    /**
+     * The request's money sum, read from fields the rules above admitted. A null quantity is the
+     * default of one item and no cap on a container type, as the engine reads them.
+     */
+    private static void totalMoney(List<?> items, List<?> containers, String unit) {
+        BigInteger itemCount = BigInteger.ZERO;
+        for (Object raw : items) {
+            Object quantity = ((Map<?, ?>) raw).get("quantity");
+            itemCount = itemCount.add(BigInteger.valueOf(quantity == null ? 1 : JsonValue.integer(quantity).orElseThrow()));
+        }
+        List<ContainerMoney> stock = new ArrayList<>(containers.size());
+        for (Object raw : containers) {
+            stock.add(containerMoney((Map<?, ?>) raw, unit));
+        }
+        totalMoneyMinor(itemCount, stock);
+    }
+
+    private static ContainerMoney containerMoney(Map<?, ?> container, String unit) {
+        long fee = wholeOrZero(container.get("cost_minor"));
+        Object machine = container.get("made_to_measure");
+        BigInteger cost = BigInteger.valueOf(fee);
+        if (machine != null) {
+            long[] inner = sideTicks(container.get("inner_dimensions"), unit);
+            cost = MadeToMeasure.boxCostFor(wholeOrZero(((Map<?, ?>) machine).get("cost_per_square_metre_minor")), fee,
+                    new Sides(inner[0], inner[1], inner[2]));
+        }
+        BigInteger landed = BigInteger.ZERO;
+        if (container.get("rate_table") instanceof Map<?, ?> table && table.get("prices_minor") instanceof List<?> prices) {
+            List<Long> admitted = new ArrayList<>(prices.size());
+            for (Object price : prices) {
+                admitted.add(wholeOrZero(price));
+            }
+            landed = topBracketLandedMinor(admitted, wholeOrZero(table.get("minimum_charge_minor")),
+                    wholeOrZero(table.get("fuel_surcharge_permille")));
+        }
+        Object quantity = container.get("quantity");
+        return new ContainerMoney(quantity == null ? Optional.empty() : JsonValue.integer(quantity), cost, landed);
+    }
+
     private static long weightOrZero(Map<?, ?> holder, String name) {
         Object value = holder.get(name);
         return value == null ? 0 : MeasureReading.ticks(value, Kind.WEIGHT, WEIGHT_UNIT);
@@ -667,17 +743,26 @@ public final class RequestRules {
      * with the object path. O(p) for p prices.
      */
     public static void rateTableCeiling(List<Long> prices, long minimumCharge, long surchargePermille, String where) {
+        if (topBracketLandedMinor(prices, minimumCharge, surchargePermille)
+                .compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
+            throw refuse("above_maximum", where, "must price its top bracket at most "
+                    + CanonicalJson.MAX_EXACT_MAGNITUDE + " minor units with the fuel surcharge");
+        }
+    }
+
+    /**
+     * The most one container on this table can be billed, fuel surcharge included, over unbounded
+     * integers; 0 for a table with no prices. O(p) for p prices.
+     */
+    static BigInteger topBracketLandedMinor(List<Long> prices, long minimumCharge, long surchargePermille) {
         if (prices.isEmpty()) {
-            return;
+            return BigInteger.ZERO;
         }
         BigInteger base = BigInteger.valueOf(Math.max(Collections.max(prices), minimumCharge));
         BigInteger thousand = BigInteger.valueOf(1000);
         BigInteger surcharge = base.multiply(BigInteger.valueOf(surchargePermille)).add(thousand.subtract(BigInteger.ONE))
                 .divide(thousand);
-        if (base.add(surcharge).compareTo(BigInteger.valueOf(CanonicalJson.MAX_EXACT_MAGNITUDE)) > 0) {
-            throw refuse("above_maximum", where, "must price its top bracket at most "
-                    + CanonicalJson.MAX_EXACT_MAGNITUDE + " minor units with the fuel surcharge");
-        }
+        return base.add(surcharge);
     }
 
     /**

@@ -59,6 +59,53 @@ class AdmissionCeilingsTest {
         assertEquals("above_maximum", object.reason());
     }
 
+    /**
+     * The containers the items can open are summed dearest first, cost before the landed charge;
+     * a type's quantity caps how many of it open. Python's verdict on each request.
+     */
+    @Test
+    void theMoneyTheItemsCanOpenIsSummedAgainstTheCeilingOnBothPaths() {
+        long half = 4503599627370496L;
+        assertMoneyRefused("must cost", moneyRequest(2, half, null, 0), 2, half, null, 0);
+        assertMoneyRefused("must bill", moneyRequest(2, 0, null, half), 2, 0, null, half);
+        assertMoneyRefused("must cost", moneyRequest(2, half, null, half), 2, half, null, half);
+        // One box may open, so the second item opens nothing: 2^52 in all.
+        RequestPacker.pack(JsonReader.parse(moneyRequest(2, half, 1L, half)));
+        new Packer(PackingConfig.fast(60_000)).pack(List.of(cubes(2)), List.of(box(half, 1L, half)));
+    }
+
+    private static void assertMoneyRefused(String verb, String request, long items, long cost, Long quantity,
+            long price) {
+        String detail = verb + " at most 9007199254740991 minor units in all across the containers the items can open";
+        InvalidRequestException json = assertThrows(InvalidRequestException.class,
+                () -> RequestPacker.pack(JsonReader.parse(request)));
+        assertEquals(List.of("above_maximum", "/containers", detail), List.of(json.reason(), json.field(), json.detail()));
+        InvalidRequestException object = assertThrows(InvalidRequestException.class,
+                () -> new Packer(PackingConfig.fast(60_000)).pack(List.of(cubes(items)), List.of(box(cost, quantity, price))));
+        assertEquals(List.of("above_maximum", "/containers", detail),
+                List.of(object.reason(), object.field(), object.detail()));
+    }
+
+    private static Item cubes(long quantity) {
+        return Item.builder("cube", Dimensions.mm(50, 50, 50)).quantity(quantity).build();
+    }
+
+    private static Container box(long cost, Long quantity, long price) {
+        return Container.builder("box", Dimensions.mm(100, 100, 100)).costMinor(cost).quantity(quantity)
+                .rateTable(new RateTable(List.of(1000L), List.of(price), 0, 0)).build();
+    }
+
+    /** {@code items} cubes and one box type priced {@code cost}, with one bracket at {@code price}. */
+    private static String moneyRequest(long items, long cost, Long quantity, long price) {
+        return """
+                {"configuration": {"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 200000}},
+                 "items": [{"id": "cube", "quantity": %d, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+                 "containers": [{"id": "box", "cost_minor": %d,%s
+                                 "inner_dimensions": {"length": "100", "width": "100", "height": "100"},
+                                 "rate_table": {"weight_brackets_g": [1000], "prices_minor": [%d]}}]}"""
+                .formatted(items, cost, quantity == null ? "" : " \"quantity\": " + quantity + ",", price);
+    }
+
     private static Item hull(List<long[]> points) {
         List<Vertex> vertices = points.stream()
                 .map(point -> new Vertex(point[0] * TICKS_PER_MM, point[1] * TICKS_PER_MM, point[2] * TICKS_PER_MM))

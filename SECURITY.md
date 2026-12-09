@@ -39,9 +39,11 @@ The realistic risks are therefore about untrusted **input**:
   2^63 - 1 ticks and a request whose total weight passes 2^63 - 1 are refused at their JSON
   Pointer rather than allowed to overflow; areas and volumes past 64 bits are computed exactly.
   Money is held to 2^53 - 1 minor units: a rate table, a quote amount or a box cut to measure
-  priced past it is refused, never wrapped. A measure written as a string is read by one grammar,
-  without exponents and only to its 64th significant digit, so a long one is refused in time
-  linear in its length. A bare JSON number is read in full, so cap the size of a request.
+  priced past it is refused, never wrapped, and so is a request whose containers could cost or
+  bill past it in all. A commerce integer outside plus or minus 2^53 - 1 is refused. A measure
+  written as a string is read by one grammar, without exponents, trimmed of ASCII spaces only
+  and read only to its 64th significant digit, so a long one is refused in time linear in its
+  length. A bare JSON number is read in full, so cap the size of a request.
   Large values within range still cost time and memory, so validate dimensions against a sane
   maximum before passing them in.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an

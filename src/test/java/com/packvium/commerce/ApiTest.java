@@ -58,6 +58,23 @@ class ApiTest {
         assertEquals("request.actual_weight_g: expected an exact integer", error.getMessage());
     }
 
+    /** Past 2^53 - 1 JavaScript has already rounded the number, so every engine refuses it. */
+    @Test
+    void holdsIntegersToTheSafeCeiling() {
+        String request = "{\"carrier_id\":\"acme\",\"service_id\":\"ground\",\"tariff_version\":1,"
+                + "\"zone\":\"zone-a\",\"actual_weight_g\":%s,\"volume_mm3\":1}";
+        for (String outside : List.of("9007199254740992", "-9007199254740992", "100000000000000000000")) {
+            CommerceInputException error = assertThrows(CommerceInputException.class,
+                    () -> Commerce.quote(json(TARIFFS), json(request.formatted(outside))));
+            assertEquals("request.actual_weight_g: expected an exact integer", error.getMessage());
+        }
+        CommerceInputException zone = assertThrows(CommerceInputException.class,
+                () -> Commerce.quote(json(TARIFFS.replace("450", "9007199254740992")),
+                        json(request.formatted("1"))));
+        assertEquals("document.tariffs[0].versions[0].cost_per_dimensional_kg_minor['zone-a']: expected an exact "
+                + "integer", zone.getMessage());
+    }
+
     @Test
     void refusesAnIndexKeyedObjectWhereAnObjectBelongs() {
         CommerceInputException error = assertThrows(CommerceInputException.class,

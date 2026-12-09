@@ -13,6 +13,7 @@ import com.packvium.domain.ShapeType;
 import com.packvium.domain.Sides;
 import com.packvium.serialization.InvalidRequestException;
 import com.packvium.validation.FixedPlacementException;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,12 +60,27 @@ public final class RequestObjects {
         routesBesidePallets(items, containers);
         RequestRules.totalWeightTicks(items.stream().map(item -> new long[] {item.weight().ticks(), item.quantity()}).toList(),
                 containers.stream().map(container -> container.tareWeight().ticks()).toList());
+        RequestRules.totalMoneyMinor(
+                items.stream().map(item -> BigInteger.valueOf(item.quantity())).reduce(BigInteger.ZERO, BigInteger::add),
+                containers.stream().map(RequestObjects::containerMoney).toList());
         Set<String> hullTypes = items.stream().filter(item -> item.shapeType() == ShapeType.CONVEX_HULL)
                 .map(Item::id).collect(Collectors.toUnmodifiableSet());
         for (int index = 0; index < fixedPlacements.size(); index++) {
             fixedPlacement(fixedPlacements.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index,
                     hullTypes);
         }
+    }
+
+    private static ContainerMoney containerMoney(Container container) {
+        BigInteger cost = container.madeToMeasure()
+                .map(machine -> MadeToMeasure.boxCostFor(machine.costPerSquareMetreMinor(), container.costMinor(),
+                        Sides.of(container.innerDimensions())))
+                .orElse(BigInteger.valueOf(container.costMinor()));
+        BigInteger landed = container.rateTable()
+                .map(table -> RequestRules.topBracketLandedMinor(table.pricesMinor(), table.minimumChargeMinor(),
+                        table.fuelSurchargePermille()))
+                .orElse(BigInteger.ZERO);
+        return new ContainerMoney(container.quantity(), cost, landed);
     }
 
     /**

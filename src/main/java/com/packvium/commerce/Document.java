@@ -16,6 +16,7 @@ import com.packvium.commerce.policy.PolicyScope;
 import com.packvium.commerce.policy.Predicate;
 import com.packvium.commerce.rating.AccessorialCharge;
 import com.packvium.commerce.rating.CarrierRegistry;
+import com.packvium.support.PythonRepr;
 import com.packvium.support.SortKey;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -108,7 +109,8 @@ public final class Document {
             zoneKeys.sort(SortKey::compareCodePoints);
             Map<String, Long> validated = new HashMap<>();
             for (String zone : zoneKeys) {
-                validated.put(zone, Shape.integer(zones.get(zone), costsPath + "[" + zone + "]"));
+                // The zone is quoted as the reference quotes it, with repr().
+                validated.put(zone, Shape.integer(zones.get(zone), costsPath + "[" + PythonRepr.string(zone) + "]"));
             }
             for (String zone : zones.keySet()) {
                 costs.put(zone, validated.get(zone));

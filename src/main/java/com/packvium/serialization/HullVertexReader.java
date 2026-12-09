@@ -28,7 +28,7 @@ final class HullVertexReader {
     private static final String OUT_OF_RANGE = "Scaled unit value exceeds integer range";
     private static final List<String> AXES = List.of("x", "y", "z");
     private static final Pattern WITH_UNIT =
-            Pattern.compile("^(.+?)\\s*(mm|cm|m|in|inch|inches|ft|ticks?)$", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("^(.+?)\\s*(mm|cm|m|in|inch|inches|ft|ticks?)$", Pattern.CASE_INSENSITIVE | Pattern.UNIX_LINES);
     private static final String SPACE = "[ \\t\\n\\r\\f\\x0B]";
     private static final Pattern MIXED =
             Pattern.compile("([+-]?)([0-9]+)" + SPACE + "+([0-9]+)" + SPACE + "*/" + SPACE + "*([0-9]+)");
@@ -146,7 +146,7 @@ final class HullVertexReader {
 
     /** {@code Fraction(n, 0)} raises a division by zero whose text is the call itself. */
     private static void refuseZeroDenominator(String written) {
-        String text = Text.trim(written.replace(' ', ' '));
+        String text = Text.trim(written).replace('\u00a0', ' ');
         Matcher fraction = MIXED.matcher(text);
         if (!fraction.matches()) {
             fraction = SIMPLE.matcher(text);

@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.11.0.jar examples/Shapes.java
+ *     java -cp target/packvium-1.12.0.jar examples/Shapes.java
  * </pre>
  *
  * <p>Every other example treats an item as the box it declares. That is the default and it is

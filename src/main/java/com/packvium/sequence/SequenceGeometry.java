@@ -56,7 +56,7 @@ public final class SequenceGeometry {
 
     /**
      * Same predicate as {@link #blockingIndices}, stopping at the first blocker: the safe-order
-     * search asks it O(n * d) times per step and never reads the set. O(n).
+     * search's first look at a box asks it once per direction and never reads the set. O(n).
      */
     public static boolean blocked(int index, AxisAlignedBox box, List<AxisAlignedBox> boxes, Set<Integer> present,
             Dimensions container, String direction) {

@@ -12,7 +12,7 @@ import java.util.TreeSet;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.11.0.jar examples/Checkout.java
+ *     java -cp target/packvium-1.12.0.jar examples/Checkout.java
  * </pre>
  *
  * <p>This is the shape most projects start from. You already have product rows and cart lines in

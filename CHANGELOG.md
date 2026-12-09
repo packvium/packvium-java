@@ -4,6 +4,45 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0]
+
+Corresponds to Packvium 1.12.0. Python, PHP, Java, .NET and Go return identical results at the
+same version; Rust and JavaScript return a valid answer at or above the objective floor. A
+consistency release with no schema change: the money ceiling covers sums, commerce integers are
+held to the same exact range, the measure grammar is finished, and `unpacked_items` reads in one
+order. Every 1.11.0 request whose containers do not cost past the ceiling in all and whose
+measures are not padded with a non-ASCII space is still valid, and the 1.11.0 API compiles
+unchanged. Check the behaviour changes under *Changed*.
+
+### Changed
+
+- **The money ceiling covers sums.** Take the dearest containers a request can open, as many as
+  it has items and no more of a type than its `quantity`: their cost (`cost_minor`, or the price
+  of a box cut to measure) must come to at most 9007199254740991 minor units in all, and the top
+  brackets of their rate tables must bill at most that in all. Otherwise the request is
+  `invalid_request` / `above_maximum` at `/containers`, on the JSON path and when it is built
+  from domain objects.
+- **Commerce integers are held to plus or minus 2^53 - 1.** An integer outside that range in a
+  quote, policy or catalog request or document is refused at its path with
+  `expected an exact integer`. A tariff zone in that path is quoted, as in
+  `cost_per_dimensional_kg_minor['zone-a']`.
+- **The measure grammar is finished.** Only the six ASCII spaces (space, tab, line feed,
+  vertical tab, form feed and carriage return) are trimmed from a measure: one padded with
+  U+00A0 or another non-ASCII space is `wrong_type`, a form feed is now trimmed, and a NUL is no
+  longer trimmed. Inside the trimmed text U+00A0 still reads as a space. A unit code reads the
+  Kelvin sign as `k`, so `"1 \u212Ag"` is one kilogram, as in the other engines. A negative
+  measure whose ticks round to zero is zero, and one that rounds below zero is
+  `negative_measure`; a fraction too long for a `long` is read exactly against the whole unit.
+- **`unpacked_items` follows request order,** then the instance number within an item, in the
+  answer and in every alternative, where 1.11.0 listed them in the order the search gave up on
+  them.
+
+### Performance
+
+- **The safe removal order and the route removal check run in O(n^2 * d)** for n placements
+  and d exit directions, where they rescanned every remaining placement after each removal in
+  O(n^3 * d). The orders and verdicts are unchanged.
+
 ## [1.11.0]
 
 Corresponds to Packvium 1.11.0. Python, PHP, Java, .NET and Go return identical results at the

@@ -15,7 +15,7 @@ public record Length(long ticks) implements Comparable<Length> {
     public static final Length ZERO = new Length(0);
 
     private static final MeasureParser PARSER = new MeasureParser(
-            Pattern.compile("^(.+?)\\s*(mm|cm|m|in|inch|inches|ft|ticks?)$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^(.+?)\\s*(mm|cm|m|in|inch|inches|ft|ticks?)$", Pattern.CASE_INSENSITIVE | Pattern.UNIX_LINES),
             Length::multiplier,
             "length");
 

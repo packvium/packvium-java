@@ -1,6 +1,7 @@
 package com.packvium.commerce;
 
 import com.packvium.commerce.catalog.CatalogException;
+import com.packvium.support.CanonicalJson;
 import com.packvium.support.PhpArrays;
 import com.packvium.commerce.policy.PolicyException;
 import com.packvium.support.SortKey;
@@ -60,7 +61,10 @@ public final class Shape {
     public static long integer(Object value, String path) {
         // A JSON boolean where an exact integer belongs is a caller mistake, not a 0 or 1;
         // a number past 64 bits is a float to the reference port and refused the same way.
-        if (!(value instanceof Long number)) {
+        // Past 2^53 - 1 JavaScript has already rounded the JSON number, so every engine holds
+        // commerce integers to the safe ceiling.
+        if (!(value instanceof Long number) || number > CanonicalJson.MAX_EXACT_MAGNITUDE
+                || number < -CanonicalJson.MAX_EXACT_MAGNITUDE) {
             throw fail(path, "expected an exact integer");
         }
         return number;

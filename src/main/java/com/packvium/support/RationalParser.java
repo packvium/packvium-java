@@ -79,18 +79,22 @@ public final class RationalParser {
         }
         BigInteger magnitude = exactRound(numerator.multiply(BigInteger.valueOf(Math.abs(multiplier))), denominator,
                 negative ? flipped(rounding) : rounding);
-        return new ExactTicks(negative && numerator.signum() != 0, magnitude);
+        return new ExactTicks(negative && magnitude.signum() != 0, magnitude);
     }
 
     /**
-     * An exactly scaled amount: whether it was written below zero, which {@code -0} is not, and
-     * its tick count's magnitude.
+     * An exactly scaled amount: whether its rounded tick count is below zero, which {@code -0} and
+     * a negative amount that rounds to no tick are not, and that count's magnitude.
      */
     public record ExactTicks(boolean negative, BigInteger magnitude) {
     }
 
+    /**
+     * The text with the six ASCII spaces trimmed, then a no-break space read as a space, in the
+     * reference's order: U+00A0 may separate a mixed fraction's parts but is never padding.
+     */
     private static String normalised(String value) {
-        return Text.trim(value.replace(' ', ' '));
+        return Text.trim(value).replace('\u00a0', ' ');
     }
 
     private static BigInteger exactDenominator(String text) {

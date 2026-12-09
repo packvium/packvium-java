@@ -18,11 +18,11 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages.
+> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
-> can still change what an answer reports -- 1.11.0 refuses an amount of money past 2^53 - 1
-> and the measure spellings only one engine used to read -- so read the
-> [changelog](CHANGELOG.md) before you upgrade.
+> can still change what an answer reports -- 1.12.0 refuses a request whose containers cost
+> more than 2^53 - 1 minor units in all, and lists unpacked items in request order -- so read
+> the [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -61,20 +61,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.11.0</version>
+    <version>1.12.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.11.0")
+implementation("com.packvium:packvium:1.12.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.11.0'
+implementation 'com.packvium:packvium:1.12.0'
 ```
 
 The jar has no dependencies of its own.
@@ -321,14 +321,44 @@ try {
 }
 ```
 
+The ceiling also holds for sums. Take the dearest containers the request can open, as many as
+it has items and no more of a type than its `quantity`: their `cost_minor` (or the price of a
+box cut to measure) must come to at most 2^53 - 1 in all, and so must the top brackets of their
+rate tables. Otherwise the request is `above_maximum` at `/containers`, on the JSON path and the
+object path alike.
+
+```java
+import com.packvium.serialization.InvalidRequestException;
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+
+try {
+    RequestPacker.pack(JsonReader.parse("""
+            {"items": [{"id": "cube", "quantity": 2,
+                        "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+             "containers": [{"id": "box", "cost_minor": 5000000000000000,
+                             "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+            """));
+} catch (InvalidRequestException refused) {
+    System.out.println(refused.getMessage());
+    // invalid_request: /containers: must cost at most 9007199254740991 minor units in all
+    // across the containers the items can open
+}
+```
+
 A measure is spelt one way in every engine: an integer, an object of `value` and `unit`, or a
 string of ASCII digits with an optional decimal part (`"100.25"`), a fraction (`"5/2"`) or a mixed
 number (`"2 1/2"`), optionally followed by a unit code (`"2 1/2 in"`; for a length `mm`, `cm`,
 `m`, `in`, `inch`, `inches`, `ft` or `ticks`). Anything else is `wrong_type`, `must be a
 measure`: an exponent (`"1e2"`), an underscore (`"1_00"`), a bare `".5"` or `"5."`, hexadecimal
 (`"0x64"`), non-ASCII digits, and a unit word the string form does not know
-(`"100 millimeters"`). A `hull_vertices` list holds at most 32 points; a longer one is
-`above_maximum` before any vertex is read.
+(`"100 millimeters"`). A unit belongs to its kind: a weight takes `mg`, `g`, `kg`, `oz`, `lb`,
+`lbs` or `ticks`, and a weight unit on a length, or a length unit on a weight, is `wrong_type`.
+Only the six ASCII spaces (space, tab, line feed, vertical tab, form feed and carriage return)
+are trimmed from either end of a measure, so one padded with U+00A0 or another non-ASCII space
+is `wrong_type`; inside the trimmed text U+00A0 reads as a space, so `"2\u00a01/2 in"` is
+2 1/2 inches. A `hull_vertices` list holds at most 32 points; a longer one is `above_maximum`
+before any vertex is read.
 
 ## Validating a result
 
@@ -787,7 +817,22 @@ String stored = Api.canonicalJson(quote);      // the byte-stable form to store 
 ```
 
 A request the model cannot answer (an unpriced zone, say) is a result with a status and a
-code from a closed set, not an exception. A malformed one throws `CommerceInputException`.
+code from a closed set, not an exception. A malformed one throws `CommerceInputException`. An
+integer in a request or a document is exact only within plus or minus 2^53 - 1, where every
+engine and every JSON reader holds it, so one outside that range is refused at its path.
+
+```java
+import com.packvium.commerce.Api;
+import com.packvium.commerce.CommerceInputException;
+import java.util.Map;
+
+try {
+    Api.quote(document, Map.of("carrier_id", "acme", "service_id", "ground", "tariff_version", 1L,
+            "zone", "zone-a", "actual_weight_g", 9_007_199_254_740_992L, "volume_mm3", 6000000L));
+} catch (CommerceInputException refused) {
+    System.out.println(refused.getMessage());  // request.actual_weight_g: expected an exact integer
+}
+```
 
 ## Execution plans
 
@@ -1114,7 +1159,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.11.0.jar examples/Checkout.java
+java -cp target/packvium-1.12.0.jar examples/Checkout.java
 ```
 
 ## Command line
@@ -1125,7 +1170,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.11.0.jar
+  | java -jar target/packvium-1.12.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -1150,7 +1195,8 @@ draws from its own generator seeded by the request's `seed`, no hash order reach
 and the only effect of the clock is the time limit you set: a solve that hits it stops early and says so in its result.
 Ties are broken by code-point order of ids, in every engine: two equally ranked containers open in
 that order, so container ids `"10"` and `"9"` open as `"10"` first, and the reason an item was
-left unpacked reads no clock.
+left unpacked reads no clock. `unpacked_items` lists items in the order the request gives them,
+and the instances of one item by their number, in the answer and in every alternative.
 Under an `effort_budget` the clock is only the request's fuse: every start may use all of what is
 left, the budget stops the search at a count of work, and `effort_limit_reached` says the budget
 refused work still pending -- a start that finishes on exactly its budget is `complete`.
@@ -1178,8 +1224,8 @@ The Java port differs from the others in a few places:
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.11.0
-corresponds to Packvium 1.11.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.12.0
+corresponds to Packvium 1.12.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

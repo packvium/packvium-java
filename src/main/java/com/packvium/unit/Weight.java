@@ -17,7 +17,7 @@ public record Weight(long ticks) implements Comparable<Weight> {
     public static final Weight ZERO = new Weight(0);
 
     private static final MeasureParser PARSER = new MeasureParser(
-            Pattern.compile("^(.+?)\\s*(mg|kg|g|oz|lbs?|ticks?)$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^(.+?)\\s*(mg|kg|g|oz|lbs?|ticks?)$", Pattern.CASE_INSENSITIVE | Pattern.UNIX_LINES),
             Weight::multiplier,
             "weight");
 

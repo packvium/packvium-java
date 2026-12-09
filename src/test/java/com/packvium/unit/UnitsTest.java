@@ -53,8 +53,11 @@ class UnitsTest {
         assertEquals(19_753L, Length.parse("123456789012345678901234567890/100000000000000000000000000000", "mm")
                 .ticks());
         assertEquals(16_000L, Length.parse("100000000000000000000/100000000000000000000 mm", "m").ticks());
+        // The sign is the rounded tick count's: a negative amount that rounds to no tick is zero.
+        assertEquals(0L, Length.parse("-1/100000000000000000000", "mm").ticks());
+        assertEquals(0L, Length.parse("-1/" + "9".repeat(40), "mm").ticks());
         ObjectRefusal negative = assertThrows(ObjectRefusal.class,
-                () -> Length.parse("-1/100000000000000000000", "mm"));
+                () -> Length.parse("-100000000000000000000/3", "mm"));
         assertEquals("negative_measure", negative.reason());
         IllegalArgumentException vast = assertThrows(IllegalArgumentException.class,
                 () -> Length.parse("100000000000000000000/3", "mm"));
@@ -145,6 +148,42 @@ class UnitsTest {
     })
     void rendersWeightDecimalsLikeTheReference(long ticks, String unit, String expected) {
         assertEquals(expected, new Weight(ticks).decimal(unit));
+    }
+
+    /**
+     * Only the six ASCII spaces are padding, on a value, before a unit suffix and on a unit code; a
+     * no-break space reads as a space after the trim, so it may only separate a mixed fraction's
+     * parts. Python's verdict on each spelling.
+     */
+    @Test
+    void trimsOnlyTheSixAsciiSpaces() {
+        assertEquals(1_600_000L, Length.parse(" \t\n\r\f\u000B100\u000B\f\r\n\t ", "mm").ticks());
+        assertEquals(1_600_000L, Length.parse("100\f mm", "m").ticks());
+        assertEquals(1_600_000L, Length.parse(Map.of("value", "100", "unit", "\fmm\u000B"), "m").ticks());
+        assertEquals(200_000L, Length.parse("12\u00a01/2", "mm").ticks());
+        for (String padded : List.of("\u00a0100", "100\u00a0", "\u00a0100\u00a0", "100\u00a0mm", "\u2003100",
+                "100\u0085", "\u001c100", "100\u0000", "100 kg")) {
+            ObjectRefusal refused = assertThrows(ObjectRefusal.class, () -> Length.parse(padded, "mm"), padded);
+            assertEquals("wrong_type", refused.reason());
+        }
+        assertThrows(ObjectRefusal.class, () -> Weight.parse("100 mm", "g"));
+        assertThrows(ObjectRefusal.class, () -> Length.parse(Map.of("value", "1", "unit", "\u00a0mm"), "mm"));
+    }
+
+    /** Python lower-cases a unit code with Unicode rules, under which the Kelvin sign is a k. */
+    @Test
+    void keysTheKelvinSignAsK() {
+        assertEquals(Weight.TICKS_PER_KG, Weight.parse(Map.of("value", "1", "unit", "\u212Ag"), "g").ticks());
+        assertThrows(ObjectRefusal.class, () -> Weight.parse("1 \u212Ag", "g"));
+    }
+
+    /** Cancelling against the unit's multiplier never shrinks the value the exact path re-reads. */
+    @Test
+    void readsAFractionPastALongAgainstTheWholeMultiplier() {
+        assertEquals(38_100L * Length.TICKS_PER_MM,
+                Length.parse("1500000000000000000/1000000000000000 in", "mm").ticks());
+        assertEquals(Length.parse("1" + "1".repeat(29) + "/" + "1".repeat(29), "mm").ticks(),
+                10L * Length.TICKS_PER_MM);
     }
 
     @Test
