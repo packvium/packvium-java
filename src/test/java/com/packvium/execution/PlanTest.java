@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.packvium.serialization.JsonReader;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Test;
  * the canonical projection, which drops the field.
  */
 class PlanTest {
+    private static final String MISSING = "placement is missing a field the reference is built from: ";
+
     private static Map<String, Object> scalar(long ticks) {
         // Both spellings, as a real result carries them: `value` is a rendering and `ticks` is
         // the number. Supplying only one could not catch a reference built on the wrong one.
@@ -130,7 +133,54 @@ class PlanTest {
         placement.remove("orientation");
         ExecutionPlanException error = assertThrows(ExecutionPlanException.class,
                 () -> Plan.placementReference(0, placement));
-        assertTrue(error.getMessage().contains("missing a field"));
+        assertEquals(MISSING + "'orientation'", error.getMessage());
+    }
+
+    /**
+     * A missing or non-object field is named by its path inside the placement, in the
+     * reference's order of checks; a present null {@code item_type} is carried, as it is there.
+     */
+    @Test
+    void aMissingOrNonObjectFieldIsNamedByItsPath() {
+        Map<String, Map<String, Object>> refused = new LinkedHashMap<>();
+        refused.put("'position'", withPosition(null));
+        refused.put("'position.y'", withPosition(axes(scalar(0), "not an object", scalar(0))));
+        refused.put("'position.x'", withPosition(axes(null, scalar(0), scalar(0))));
+        Map<String, Object> noZ = new LinkedHashMap<>(axes(scalar(0), scalar(0), scalar(0)));
+        noZ.remove("z");
+        refused.put("'position.z'", withPosition(noZ));
+        refused.put("'position.x.ticks'", withPosition(axes(Map.of("value", "0"), scalar(0), scalar(0))));
+        refused.forEach((path, placement) -> {
+            ExecutionPlanException error = assertThrows(ExecutionPlanException.class,
+                    () -> Plan.placementReference(0, placement));
+            assertEquals(MISSING + path, error.getMessage());
+        });
+        // `position` is checked before `item_type`, so a placement missing both names it.
+        Map<String, Object> noPositionNoType = placement("cube", 0, 0, 0);
+        noPositionNoType.remove("position");
+        noPositionNoType.remove("item_type");
+        assertEquals(MISSING + "'position'", assertThrows(ExecutionPlanException.class,
+                () -> Plan.placementReference(0, noPositionNoType)).getMessage());
+        ExecutionPlanException notAnObject = assertThrows(ExecutionPlanException.class, () -> Plan.build(Map.of(),
+                result(Map.of("containers", List.of(Map.of("container_type", "box", "placements", List.of(5L)))))));
+        assertEquals(MISSING + "'placement'", notAnObject.getMessage());
+        Map<String, Object> nullType = placement("cube", 0, 0, 0);
+        nullType.put("item_type", null);
+        assertNull(Plan.placementReference(0, nullType).get("item_type"));
+    }
+
+    private static Map<String, Object> axes(Object x, Object y, Object z) {
+        Map<String, Object> axes = new LinkedHashMap<>();
+        axes.put("x", x);
+        axes.put("y", y);
+        axes.put("z", z);
+        return axes;
+    }
+
+    private static Map<String, Object> withPosition(Object position) {
+        Map<String, Object> placement = placement("cube", 0, 0, 0);
+        placement.put("position", position);
+        return placement;
     }
 
     @Test
@@ -171,39 +221,92 @@ class PlanTest {
         assertTrue(error.getMessage().contains("different length"));
     }
 
-    /** Python copies a score as the result holds it; a fraction is never truncated into another score. */
-    @Test
-    void aScoreIsCarriedThroughUnchanged() {
-        List<Object> fractional = List.of(new BigDecimal("1.5"), 0L);
-        Map<String, Object> facts = at(Plan.build(Map.of(), result(Map.of("score", fractional))), "facts");
-        assertEquals(fractional, facts.get("score"));
-        assertTrue(Plan.canonicalJson(Plan.build(Map.of(), result(Map.of("score", fractional))))
-                .contains("\"score\":[1.5,0]"));
+    private static Map<String, Object> withTicks(Object ticks) {
+        Map<String, Object> x = new LinkedHashMap<>();
+        x.put("ticks", ticks);
+        Map<String, Object> placement = placement("cube", 0, 0, 0);
+        placement.put("position", Map.of("x", x, "y", scalar(0), "z", scalar(0)));
+        return placement;
     }
 
-    /** Two scores are compared only as the integers a solver records. */
+    /** A tick is an exact integer or refused; nothing truncates or parses it. Messages are Python's. */
     @Test
-    void aScoreComparedWithAnAlternativeMustBeIntegral() {
-        Map<String, Object> result = result(Map.of("score", List.of(new BigDecimal("1.5")),
-                "alternatives", List.of(Map.of("score", List.of(2L)))));
+    void aTickThatIsNotAnExactIntegerIsRefused() {
+        // A LinkedHashMap, because a JSON null is one of the keys.
+        Map<Object, String> refused = new LinkedHashMap<>();
+        refused.put(new BigDecimal("12.7"), "'12.7'");
+        refused.put(new BigDecimal("12.0"), "'12.0'");
+        refused.put("12.5", "'12.5'");
+        refused.put(true, "'True'");
+        refused.put(null, "'None'");
+        refused.forEach((ticks, spelled) -> {
+            Map<String, Object> placement = withTicks(ticks);
+            ExecutionPlanException error = assertThrows(ExecutionPlanException.class,
+                    () -> Plan.placementReference(0, placement));
+            assertEquals("position.x.ticks must be an exact integer, got " + spelled, error.getMessage());
+            assertThrows(ExecutionPlanException.class, () -> Plan.build(Map.of(), result(Map.of("containers",
+                    List.of(Map.of("container_type", "box", "placements", List.of(placement)))))));
+        });
+    }
+
+    /** A tick that is absent, not null, is a missing field. */
+    @Test
+    void anAbsentTickIsAMissingField() {
+        Map<String, Object> placement = placement("cube", 0, 0, 0);
+        placement.put("position", Map.of("x", Map.of("value", "0"), "y", scalar(0), "z", scalar(0)));
         ExecutionPlanException error = assertThrows(ExecutionPlanException.class,
-                () -> Plan.build(Map.of(), result));
-        assertTrue(error.getMessage().contains("not an integer"));
+                () -> Plan.placementReference(0, placement));
+        assertEquals(MISSING + "'position.x.ticks'", error.getMessage());
     }
 
-    /** Ticks are read as Python's {@code int()} reads them: a boolean is 0 or 1, a whole-number string parses. */
+    /**
+     * A score that is not a list is refused, the winner's and each alternative's -- an empty
+     * value too, where the other lists read it as empty -- and an absent or null one is empty.
+     */
     @Test
-    void aTickIsReadAsPythonsIntReadsIt() {
-        Map<String, Object> odd = placement("cube", 0, 0, 0);
-        odd.put("position", Map.of("x", Map.of("ticks", true), "y", Map.of("ticks", " 7 "),
-                "z", Map.of("ticks", new BigDecimal("2.9"))));
-        Map<String, Object> ticks = at(Plan.build(Map.of(), result(Map.of("containers", List.of(Map.of(
-                "container_type", "box", "placements", List.of(odd)))))),
-                "containers", 0, "steps", 0, "placement", "position_ticks");
-        assertEquals(Map.of("x", 1L, "y", 7L, "z", 2L), ticks);
-        odd.put("position", Map.of("x", Map.of("ticks", "seven"), "y", Map.of("ticks", 0L), "z", Map.of("ticks", 0L)));
-        assertThrows(ExecutionPlanException.class, () -> Plan.build(Map.of(), result(Map.of("containers",
-                List.of(Map.of("container_type", "box", "placements", List.of(odd)))))));
+    void aScoreThatIsNotAListIsRefused() {
+        for (Object score : List.of("12", 5L, Map.of("a", 1L), 0L, "", false, Map.of())) {
+            ExecutionPlanException winner = assertThrows(ExecutionPlanException.class,
+                    () -> Plan.build(Map.of(), result(Map.of("score", score, "containers", List.of()))));
+            assertEquals("score must be a list of exact integers", winner.getMessage());
+            ExecutionPlanException other = assertThrows(ExecutionPlanException.class, () -> Plan.build(Map.of(),
+                    result(Map.of("alternatives", List.of(Map.of("status", "feasible", "score", score))))));
+            assertEquals("score must be a list of exact integers", other.getMessage());
+        }
+        Map<String, Object> absent = result();
+        absent.put("score", null);
+        assertEquals(List.of(), at(Plan.build(Map.of(), absent), "facts", "score"));
+    }
+
+    /** A score entry is an exact integer or refused, the winner's and each alternative's; Python's messages. */
+    @Test
+    void aScoreEntryThatIsNotAnExactIntegerIsRefused() {
+        Map<Object, String> refused = new LinkedHashMap<>();
+        refused.put(new BigDecimal("12.7"), "'12.7'");
+        refused.put("12.5", "'12.5'");
+        refused.put(true, "'True'");
+        refused.put(null, "'None'");
+        refused.forEach((entry, spelled) -> {
+            List<Object> score = new ArrayList<>(List.of(0L));
+            score.add(entry);
+            ExecutionPlanException winner = assertThrows(ExecutionPlanException.class,
+                    () -> Plan.build(Map.of(), result(Map.of("score", score))));
+            assertEquals("score must be an exact integer, got " + spelled, winner.getMessage());
+            Map<String, Object> alternative = new LinkedHashMap<>();
+            alternative.put("status", "feasible");
+            alternative.put("score", score);
+            ExecutionPlanException other = assertThrows(ExecutionPlanException.class,
+                    () -> Plan.build(Map.of(), result(Map.of("alternatives", List.of(alternative)))));
+            assertEquals("score must be an exact integer, got " + spelled, other.getMessage());
+        });
+    }
+
+    /** An integer past 64 bits is still an exact integer: carried, never wrapped. */
+    @Test
+    void aWideIntegerScoreIsCarriedExactly() {
+        BigInteger wide = BigInteger.ONE.shiftLeft(70);
+        Map<String, Object> facts = at(Plan.build(Map.of(), result(Map.of("score", List.of(wide, 1L)))), "facts");
+        assertEquals(List.of(wide, 1L), facts.get("score"));
     }
 
     @Test

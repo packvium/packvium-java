@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.12.0.jar examples/Shapes.java
+ *     java -cp target/packvium-1.13.0.jar examples/Shapes.java
  * </pre>
  *
  * <p>Every other example treats an item as the box it declares. That is the default and it is
@@ -24,8 +24,9 @@ import java.util.stream.Collectors;
  * quietly packed a hull as its bounding box would return a plan that validates and does not
  * physically fit, so the value must be asked for.
  *
- * <p>The last section is a container rather than an item: a bag whose sides fold out
- * ({@code gusseted_bag}) holds a thicker load than a flat one of the same width.
+ * <p>The last two sections are containers rather than items: a bag whose sides fold out
+ * ({@code gusseted_bag}) holds a thicker load than a flat one of the same width, and a pouch with
+ * a bottom gusset can stand up on it.
  *
  * <p>All of it is written here through {@code RequestPacker.pack}, the request contract every
  * Packvium engine shares, so the same document runs unchanged against every Packvium engine.
@@ -89,6 +90,11 @@ public final class Shapes {
         System.out.print("\ndeformable_boundary -- one pouch, flat and gusseted\n");
         summarise("flat_bag", pouch(Map.of("kind", "flat_bag")));
         summarise("gusseted_bag, 25 mm", pouch(Map.of("kind", "gusseted_bag", "side_gusset_depth", "25")));
+
+        System.out.print("\nbottom_gusset_depth: one pouch, lying flat and standing\n");
+        stand("flat, 60 mm gusset", Map.of("kind", "gusseted_bag", "bottom_gusset_depth", "60"));
+        stand("standing, 60 mm gusset",
+                Map.of("kind", "gusseted_bag", "bottom_gusset_depth", "60", "orientation", "standing"));
     }
 
     // -------------------------------------------------------- 24 rotations for a hull
@@ -137,6 +143,53 @@ public final class Shapes {
                 "dimensions", Map.of("length", "200", "width", "100", "height", "20"));
         return request(List.of(book), List.of(Map.of("id", "pouch", "quantity", 1L, "deformable_boundary", boundary,
                 "inner_dimensions", Map.of("length", "300", "width", "150", "height", "100"))));
+    }
+
+    // ------------------------------------------------------------------ a standing pouch
+    //
+    // A bottom gusset is one panel of depth K folded into the closed end of the bag. Opened, it
+    // lets the pouch stand on it: `"orientation": "standing"` inside `deformable_boundary`. On the
+    // typed `Container` the same two facts are `bottomGussetDepth` and `bagOrientation`. Standing
+    // needs a bottom gusset, so one without it is refused.
+    //
+    // Standing turns the frame. The bag's length becomes the vertical axis, so the solving frame
+    // is W x H x L: x across the bag's width, y through its depth, z up the bag. Two loops of film
+    // bound the load: `a + b <= W + G` round the section, and `2(b + c) <= 2L + K` down the front,
+    // across the bottom and up the back.
+    //
+    // The bottles are 150 mm tall and may only stand upright (`LWH`). Lying flat, the pouch is
+    // 100 mm thick, so no rotation they allow fits, and each is refused as `rotation_restricted`.
+    // Standing, the pouch is 300 mm tall. Two bottles fill its 150 mm section (50 + 100); a third
+    // would need 200.
+
+    private static Map<String, Object> bottles(Map<String, String> boundary) {
+        Map<String, Object> bottle = Map.of("id", "bottle", "quantity", 3L, "weight", "300 g",
+                "allowed_rotations", List.of("LWH"),
+                "dimensions", Map.of("length", "50", "width", "50", "height", "150"));
+        return request(List.of(bottle), List.of(Map.of("id", "pouch", "quantity", 1L, "deformable_boundary", boundary,
+                "inner_dimensions", Map.of("length", "300", "width", "150", "height", "100"))));
+    }
+
+    /** One pouch: how many it took, what was refused and why, and the size it stands at. */
+    private static void stand(String label, Map<String, String> boundary) {
+        Map<String, Object> result = RequestPacker.pack(bottles(boundary));
+        List<?> containers = (List<?>) result.get("containers");
+        List<?> refused = (List<?>) result.get("unpacked_items");
+        // Each reason once, sorted, so the line is the same on every run.
+        String reasons = refused.stream().map(unpacked -> "'" + ((Map<?, ?>) unpacked).get("reason") + "'")
+                .distinct().sorted().collect(Collectors.joining(", ", "[", "]"));
+        System.out.printf("  %-22s %d pouch(es), %d refused %s\n", label, containers.size(), refused.size(), reasons);
+        // `achieved_dimensions` is the parcel as it stands, in the standing frame: what a carrier
+        // measures, and what dimensional weight is billed on.
+        for (Object container : containers) {
+            Map<?, ?> achieved = (Map<?, ?>) ((Map<?, ?>) container).get("achieved_dimensions");
+            System.out.printf("  %-22s achieved %s x %s x %s mm (across, deep, tall)\n", "",
+                    measure(achieved, "length"), measure(achieved, "width"), measure(achieved, "height"));
+        }
+    }
+
+    private static Object measure(Map<?, ?> measures, String key) {
+        return ((Map<?, ?>) measures.get(key)).get("value");
     }
 
     private static Map<String, String> vertex(String x, String y, String z) {

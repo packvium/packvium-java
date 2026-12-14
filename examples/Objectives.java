@@ -13,13 +13,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Objectives: six of the seven objectives (all but {@code maximum_volume}), and the loads where
- * they disagree.
+ * Objectives: seven ways to be "best", and the loads where they disagree.
  *
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.12.0.jar examples/Objectives.java
+ *     java -cp target/packvium-1.13.0.jar examples/Objectives.java
  * </pre>
  *
  * <p>Every solve returns the arrangement that scores best -- but "best" is a choice, and it is
@@ -27,12 +26,10 @@ import java.util.Map;
  * different question than you meant to ask. This example builds loads where two objectives
  * genuinely pick different containers, so the difference is visible rather than asserted.
  *
- * <p>The score is always a lexicographic vector of exact integers, never a float. For the six
- * objectives shown here its first key is the unpacked count, so none of them will leave an item
- * behind to save money. {@code maximum_volume} puts the share of the requested volume left behind
- * first instead, so it can prefer fewer, larger items; a complete answer still beats every
- * incomplete one.
- * Every line below prints the whole vector, so each objective's key order is on the page.
+ * <p>The score is always a lexicographic vector of exact integers, never a float. Its first key
+ * is what was left behind: the unpacked count, or under {@code maximum_volume} the unpacked share
+ * of the volume. No objective will ever leave an item behind to save money. Every line below
+ * prints the whole vector, so each objective's key order is on the page.
  */
 public final class Objectives {
     // An example must not change answer merely because the host was busy. These solves need a
@@ -124,22 +121,30 @@ public final class Objectives {
                 Item.builder("gravel", Dimensions.mm("100", "100", "100"))
                         .weight(Weight.parse("500 g")).quantity(2).value(10L).build());
         PackingResult result = new Packer(objective("maximum_value").build()).pack(mixed, tiny);
-        List<String> kept = result.containers().stream()
-                .flatMap(packed -> packed.placements().stream())
-                .map(placement -> placement.instance().item().id())
-                .sorted().toList();
-        List<String> left = result.unpacked().stream()
-                .map(unpacked -> unpacked.instance().item().id())
-                .sorted().toList();
-        System.out.printf("%-18s packed=%s left behind=%s\n", "maximum_value",
-                JsonWriter.write(kept), JsonWriter.write(left));
+        System.out.printf("%-18s %s\n", "maximum_value", keptAndLeft(result));
 
         // ---------------------------------------------------------------------------------
-        // Most objectives' results also say how far they can be from the best possible answer
-        // (`shipping_cost` and `lowest_landed_cost` do not yet): `optimality.lower_bound` is a
-        // score no packing that obeys the request can beat, computed from the request alone. A
-        // complete result that attains it reports `proven_optimal`; any other carries the gap,
-        // and one that leaves items behind says `best_found` even at a gap of 0.
+        // `maximum_volume` -- when not everything fits, ship the most *volume*. It is the one
+        // objective whose first key is not the unpacked count: it is the unpacked share of the
+        // requested volume, and the count comes second. One pillow fills the box; two mugs fill
+        // three fifths of it. `default` keeps the mugs, because two items beat one.
+        // `maximum_volume` keeps the pillow, because it ships more of the order by volume.
+        // ---------------------------------------------------------------------------------
+        List<Item> pillowOrMugs = List.of(
+                Item.builder("pillow", Dimensions.mm("200", "100", "100")).weight(Weight.parse("500 g")).build(),
+                Item.builder("mug", Dimensions.mm("100", "100", "60"))
+                        .weight(Weight.parse("300 g")).quantity(2).build());
+        for (String name : List.of("default", "maximum_volume")) {
+            PackingResult chosen = new Packer(objective(name).build()).pack(pillowOrMugs, tiny);
+            System.out.printf("%-18s %s score=%s\n", name, keptAndLeft(chosen), JsonWriter.write(chosen.score()));
+        }
+
+        // ---------------------------------------------------------------------------------
+        // Every objective's result also says how far it can be from the best possible answer:
+        // `optimality.lower_bound` is a score no packing that obeys the request can beat,
+        // computed from the request alone. A complete result that attains it reports
+        // `proven_optimal`; any other carries the gap, and one that leaves items behind says
+        // `best_found` even at a gap of 0.
         // The bound is cheap and so it can be loose -- the shortest stack is bounded by the
         // load's volume spread over the largest floor -- but no packing ever beats it.
         // ---------------------------------------------------------------------------------
@@ -147,6 +152,20 @@ public final class Objectives {
         System.out.printf("%-18s %s\n", "open_dimension_height", bound(new Packer(
                 objective("open_dimension_height").build()).pack(WIDGETS, List.of(snug, roomy))));
         System.out.printf("%-18s %s\n", "maximum_value", bound(result));
+        System.out.printf("%-18s %s\n", "maximum_volume", bound(new Packer(
+                objective("maximum_volume").build()).pack(WIDGETS, List.of(snug, roomy))));
+    }
+
+    /** Which item types a result shipped and which it left behind, sorted. */
+    private static String keptAndLeft(PackingResult result) {
+        List<String> kept = result.containers().stream()
+                .flatMap(packed -> packed.placements().stream())
+                .map(placement -> placement.instance().item().id())
+                .sorted().toList();
+        List<String> left = result.unpacked().stream()
+                .map(unpacked -> unpacked.instance().item().id())
+                .sorted().toList();
+        return String.format("packed=%s left behind=%s", JsonWriter.write(kept), JsonWriter.write(left));
     }
 
     private static String bound(PackingResult result) {

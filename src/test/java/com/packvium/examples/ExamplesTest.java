@@ -25,12 +25,13 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * Runs every shipped example the way its Javadoc tells a reader to, and checks what it prints
  * twice: against the committed Java output, and against what the PHP or Python example of the
- * same name prints in Packvium 1.12.0.
+ * same name prints in Packvium 1.13.0.
  *
- * <p>The comparison is with PHP, the port's model, except where PHP has no such example:
- * {@code execution} continues into operator locks, {@code intelligence} and {@code rebalancing}
- * exist only in Python, and PHP's {@code artifacts} packs another request without a loading order,
- * so those four are compared with the Python output ({@link #REFERENCE}). Four examples end with
+ * <p>The comparison is with PHP, the port's model, except where PHP has no such example or tells
+ * another story: {@code execution} continues into operator locks, {@code intelligence} exists only
+ * in Python, PHP's {@code artifacts} packs another request without a loading order, and
+ * {@code rebalancing}, {@code policy} and {@code stacking_groups} follow the Python example, so
+ * those six are compared with the Python output ({@link #REFERENCE}). Four examples end with
  * sections the PHP example does not have ({@link #PYTHON_TAIL}): everything before them is held
  * to PHP's output, and the sections themselves to the end of Python's. A file name in CamelCase
  * is the other example's snake_case name: {@code FixedPlacements.java} is {@code fixed_placements}.
@@ -55,7 +56,7 @@ class ExamplesTest {
 
     /** The reference language of each example whose reference is not PHP. */
     private static final Map<String, String> REFERENCE = Map.of("execution", "python", "intelligence", "python",
-            "artifacts", "python", "rebalancing", "python");
+            "artifacts", "python", "rebalancing", "python", "policy", "python", "stacking_groups", "python");
 
     /** The examples whose closing sections only the Python example has. */
     private static final Set<String> PYTHON_TAIL = Set.of("constraints", "fixed_placements", "nested", "shapes");
@@ -115,7 +116,7 @@ class ExamplesTest {
                             + " container.pallet_overhang_limit+axles; t",
                     "  sending one anyway: unsupported_feature: the PHP engine does not yet implement"
                             + " container.pallet_overhang_limit+axles; th",
-                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.12.0.jar",
+                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.13.0.jar",
                     "the CLI takes exactly the document above:  echo '...' | php bin/packvium")),
             Map.entry("errors", Map.of(
                     // The reference names its own language's base exception.

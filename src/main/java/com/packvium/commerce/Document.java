@@ -199,7 +199,7 @@ public final class Document {
                     Shape.enumCase(PolicyScope::tryFrom, fields.get("scope"), entryPath + ".scope"),
                     Shape.text(fields.get("field"), entryPath + ".field"),
                     Shape.enumCase(PolicyOperator::tryFrom, fields.get("operator"), entryPath + ".operator"),
-                    Optional.ofNullable(fields.get("value")))));
+                    Optional.ofNullable(Shape.exactValue(fields.get("value"), entryPath + ".value")))));
         }
         return predicates;
     }

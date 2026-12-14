@@ -37,3 +37,11 @@ group -- one member cannot be placed, so none of them is
       kit-1#1: Inferred: belongs to a group that could not all be placed together
       kit-2#1: Inferred: belongs to a group that could not all be placed together
       kit-3#1: Proven: does not fit inside any offered container in any rotation
+
+groundContactRule -- a plank that can only lie across two plinths, told to rest on one
+  without the rule: 1 container(s), 3 placed, 0 refused
+  with the rule   : 2 container(s), 3 placed, 0 refused
+
+maxStackDensity -- four crates stack two high; 1000 kg/m2 allows one high
+  without the rule: 1 container(s), 4 placed, 0 refused
+  with the rule   : 2 container(s), 4 placed, 0 refused

@@ -1,6 +1,7 @@
 package com.packvium.execution;
 
 import com.packvium.support.CanonicalJson;
+import com.packvium.support.PythonRepr;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -16,7 +17,7 @@ import java.util.Objects;
  * <p>Every Packvium engine builds the same plan, <strong>byte for byte</strong> in
  * {@link #canonicalJson}.
  * That bar is why several things here look more careful than they need to for Java alone:
- * integers are cast rather than trusted, keys are emitted in a fixed order, and no value is
+ * integers are checked rather than trusted, keys are emitted in a fixed order, and no value is
  * ever formatted through a locale-sensitive path.
  *
  * <p>The adapter imports no solver and no validator, holds no registry and reads no clock.
@@ -45,7 +46,6 @@ public final class Plan {
      */
     public static final String UNNAMED_AXIS = "unnamed objective axis";
 
-    private static final List<String> REFERENCE_FIELDS = List.of("item_type", "orientation", "position");
     private static final List<String> AXES = List.of("x", "y", "z");
     private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
@@ -65,28 +65,50 @@ public final class Plan {
         return reference(containerIndex, placement);
     }
 
-    private static Map<String, Object> reference(int containerIndex, Map<?, ?> placement) {
-        for (String required : REFERENCE_FIELDS) {
-            if (!placement.containsKey(required)) {
-                throw new ExecutionPlanException(
-                        "placement is missing a field the reference is built from: '" + required + "'");
-            }
-        }
+    /**
+     * The reference's checks in its order: the placement an object, {@code position} present and
+     * an object, {@code item_type}, {@code orientation}, then each axis present and an object with
+     * a {@code ticks} that is an exact integer. A missing or non-object field is refused by its
+     * path inside the placement, as the reference words it. O(1).
+     */
+    private static Map<String, Object> reference(int containerIndex, Object value) {
+        Map<?, ?> placement = object(value, "placement");
+        Map<?, ?> position = object(field(placement, "position", "position"), "position");
+        Object itemType = field(placement, "item_type", "item_type");
+        Object orientation = field(placement, "orientation", "orientation");
         Map<String, Object> ticks = new LinkedHashMap<>();
         for (String axis : AXES) {
-            Object value = member(member(placement.get("position"), axis), "ticks");
-            if (value == null) {
-                throw new ExecutionPlanException(
-                        "placement is missing a field the reference is built from: 'position." + axis + ".ticks'");
-            }
-            ticks.put(axis, integer(value));
+            String path = "position." + axis;
+            Map<?, ?> scalar = object(field(position, axis, path), path);
+            ticks.put(axis, exactInteger(field(scalar, "ticks", path + ".ticks"), path + ".ticks"));
         }
         Map<String, Object> reference = new LinkedHashMap<>();
         reference.put("container_index", (long) containerIndex);
-        reference.put("item_type", frozen(placement.get("item_type")));
-        reference.put("orientation", frozen(placement.get("orientation")));
+        reference.put("item_type", frozen(itemType));
+        reference.put("orientation", frozen(orientation));
         reference.put("position_ticks", Collections.unmodifiableMap(ticks));
         return Collections.unmodifiableMap(reference);
+    }
+
+    /** {@code holder[key]}, refused by {@code path} when absent; a present null is returned. O(1). */
+    private static Object field(Map<?, ?> holder, String key, String path) {
+        if (!holder.containsKey(key)) {
+            throw missing(path);
+        }
+        return holder.get(key);
+    }
+
+    /** {@code value} when it is a JSON object; a null or any other value is a missing field. O(1). */
+    private static Map<?, ?> object(Object value, String path) {
+        if (value instanceof Map<?, ?> members) {
+            return members;
+        }
+        throw missing(path);
+    }
+
+    private static ExecutionPlanException missing(String path) {
+        return new ExecutionPlanException(
+                "placement is missing a field the reference is built from: " + PythonRepr.string(path));
     }
 
     /** {@link #build(Map, Map, Map)} with no engine-computed loading order for any container. */
@@ -106,7 +128,7 @@ public final class Plan {
             throw new ExecutionPlanException("a result without a status is not a validated result");
         }
         List<?> containers = list(result.get("containers"), "containers");
-        List<Object> winnerScore = copied(result.get("score"), "score");
+        List<Object> winnerScore = scores(result.get("score"));
 
         List<Object> planContainers = new ArrayList<>(containers.size());
         for (int index = 0; index < containers.size(); index++) {
@@ -183,7 +205,7 @@ public final class Plan {
         List<Object> steps = new ArrayList<>(placements.size());
         if (loadingOrder == null) {
             for (Object placement : placements) {
-                steps.add(Map.of("placement", stepReference(containerIndex, map(placement, "placements[]"))));
+                steps.add(Map.of("placement", stepReference(containerIndex, placement)));
             }
             return orderedSteps("unavailable", steps);
         }
@@ -194,8 +216,7 @@ public final class Plan {
         for (int step = 0; step < loadingOrder.size(); step++) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("sequence", (long) step + 1);
-            entry.put("placement", stepReference(containerIndex,
-                    map(placements.get(loadingOrder.get(step)), "placements[]")));
+            entry.put("placement", stepReference(containerIndex, placements.get(loadingOrder.get(step))));
             steps.add(Collections.unmodifiableMap(entry));
         }
         return orderedSteps("loading", steps);
@@ -206,8 +227,9 @@ public final class Plan {
      * than derived, when the result carries one. A canonical projection (a golden) has no ids, so
      * its plan keeps the bytes it always had. A lock set read from a plan takes the id from here.
      */
-    private static Map<String, Object> stepReference(int containerIndex, Map<?, ?> placement) {
-        Map<String, Object> reference = reference(containerIndex, placement);
+    private static Map<String, Object> stepReference(int containerIndex, Object value) {
+        Map<String, Object> reference = reference(containerIndex, value);
+        Map<?, ?> placement = (Map<?, ?>) value; // reference() has refused anything but an object
         if (!placement.containsKey("placement_id")) {
             return reference;
         }
@@ -257,7 +279,7 @@ public final class Plan {
     }
 
     private static Map<String, Object> alternative(int index, List<Object> winnerScore, Map<?, ?> alternative) {
-        List<Object> score = copied(alternative.get("score"), "alternatives[].score");
+        List<Object> score = scores(alternative.get("score"));
         Map<String, Object> difference = firstDifference(winnerScore, score);
         String summary = difference == null
                 ? "This option scored identically to the chosen one on every objective axis; "
@@ -294,8 +316,8 @@ public final class Plan {
     private static Map<String, Object> firstDifference(List<Object> winner, List<Object> loser) {
         int shared = Math.min(winner.size(), loser.size());
         for (int index = 0; index < shared; index++) {
-            BigInteger chosen = scoreEntry(winner.get(index));
-            BigInteger other = scoreEntry(loser.get(index));
+            BigInteger chosen = wide(winner.get(index));
+            BigInteger other = wide(loser.get(index));
             if (!chosen.equals(other)) {
                 Map<String, Object> difference = new LinkedHashMap<>();
                 difference.put("index", (long) index);
@@ -312,67 +334,51 @@ public final class Plan {
     }
 
     /**
-     * A score vector carried through as the result holds it, as Python's adapter copies it. A
-     * fraction is not cast to an integer here: the artifact's work order refuses it by name
-     * ({@code invalid_value}), where a cast would silently print a different score.
+     * A result's or an alternative's score: absent or null reads as empty, a list as its exact
+     * integers, and anything else is refused rather than read -- unlike the other lists, an empty
+     * value such as {@code 0} or {@code ""} is refused too, as the reference refuses it.
+     * A fraction is refused rather than truncated: {@code int()} once turned 12.7 into 12 and
+     * printed a different score. O(s).
      */
-    private static List<Object> copied(Object value, String field) {
-        List<Object> out = new ArrayList<>();
-        for (Object element : list(value, field)) {
-            out.add(frozen(element));
+    private static List<Object> scores(Object value) {
+        if (value == null) {
+            return List.of();
+        }
+        if (!(value instanceof List<?> entries)) {
+            throw new ExecutionPlanException("score must be a list of exact integers");
+        }
+        List<Object> out = new ArrayList<>(entries.size());
+        for (Object element : entries) {
+            out.add(exactInteger(element, "score"));
         }
         return Collections.unmodifiableList(out);
     }
 
-    /**
-     * One score component compared lexicographically: an exact integer and nothing else, since
-     * a difference between two scores is only defined for the integers a solver records.
-     */
-    private static BigInteger scoreEntry(Object value) {
-        if (value instanceof Long || value instanceof Integer) {
-            return BigInteger.valueOf(((Number) value).longValue());
-        }
-        if (value instanceof BigInteger big) {
-            return big;
-        }
-        throw new ExecutionPlanException("a score component is " + describe(value) + ", not an integer");
+    /** One entry {@link #scores} has already held to an exact integer, widened for subtraction. */
+    private static BigInteger wide(Object entry) {
+        return entry instanceof BigInteger big ? big : BigInteger.valueOf((Long) entry);
     }
 
     /**
-     * Python's {@code int()} of a tick count: an integer as it is, a fraction truncated toward
-     * zero, a boolean as 0 or 1 and a whole-number string parsed. A value past 64 bits is carried
-     * as the exact integer the Python engine's {@code int()} makes of it, never wrapped, so the
-     * canonical writer refuses it as {@code number_out_of_range}, as it refuses one past 2^53.
+     * A score entry or a coordinate in ticks, refused unless it is an exact integer: never a
+     * boolean, a fraction (12.0 included) or a string. An integer past 64 bits is carried as the
+     * exact value, never wrapped, so the canonical writer refuses it as
+     * {@code number_out_of_range}, as it refuses one past 2^53. O(1).
      */
-    private static Number integer(Object value) {
+    private static Number exactInteger(Object value, String what) {
         if (value instanceof Long || value instanceof Integer) {
             return ((Number) value).longValue();
         }
-        if (value instanceof Boolean flag) {
-            return flag ? 1L : 0L;
-        }
         if (value instanceof BigInteger big) {
-            return narrowed(big);
+            return big.bitLength() < Long.SIZE ? (Number) big.longValue() : big;
         }
-        if (value instanceof BigDecimal decimal) {
-            return narrowed(decimal.toBigInteger());
-        }
-        if (value instanceof String text) {
-            return narrowed(parsedInteger(text));
-        }
-        throw new ExecutionPlanException("expected an integer, got " + describe(value));
+        throw new ExecutionPlanException(
+                what + " must be an exact integer, got " + PythonRepr.string(spelling(value)));
     }
 
-    private static BigInteger parsedInteger(String text) {
-        try {
-            return new BigInteger(text.strip());
-        } catch (NumberFormatException refused) {
-            throw new ExecutionPlanException("invalid literal for int() with base 10: '" + text + "'", refused);
-        }
-    }
-
-    private static Number narrowed(BigInteger value) {
-        return value.bitLength() < Long.SIZE ? (Number) value.longValue() : value;
+    /** Python's {@code str()} of the refused value; a {@code double} only a direct caller can pass. */
+    private static String spelling(Object value) {
+        return value instanceof Double floating ? PythonRepr.floating(floating) : PythonRepr.str(value);
     }
 
     private static long exact(BigInteger value) {

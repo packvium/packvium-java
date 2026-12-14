@@ -4,6 +4,44 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0]
+
+Corresponds to Packvium 1.13.0, and from this release on the Java port ships with the other
+languages at the same version, checked against the corpus of the release it ships in. Python,
+PHP, Java, .NET and Go return identical results at the same version; Rust and JavaScript return
+a valid answer at or above the objective floor. No schema change. Check the two behaviour
+changes under *Changed*.
+
+### Added
+
+- **Two new examples,** `examples/Policy.java` (versioned policy rules in a packing request,
+  scoped to one facility) and `examples/StackingGroups.java` (which goods may rest directly on
+  which). `Constraints.java` adds `ground_contact_rule` and `max_stack_density`,
+  `Objectives.java` adds `maximum_volume`, and `Shapes.java` adds a pouch standing on its bottom
+  gusset.
+
+### Changed
+
+- **`Recommendations.approve`, `approveCatalog` and `approvePolicy` refuse a negative time
+  before they publish.** They used to append to the registry, or call the publisher, and then
+  throw `approved_at cannot be negative`.
+- **Commerce refuses fractional numbers.** A number with a fractional part in a policy
+  predicate `value` or anywhere in `request.context`, lists and nested objects included, is
+  refused with `expected an exact integer` at its path, such as `request.context['max_c']`. The
+  keys of an object are checked in code-point order, so the first refusal is the same in every
+  engine. A whole number written as a float reads as that integer everywhere in a commerce
+  document or request: `2.0` in a predicate now equals `2` in the context, where 1.12.0 never
+  matched them.
+- **An execution plan refuses a value that is not an exact integer.** A coordinate in ticks or a
+  score entry (the winner's or an alternative's) that is a fraction, a string, a boolean or null
+  throws `ExecutionPlanException` with `<what> must be an exact integer, got <value>`. 1.12.0
+  truncated `12.7` to 12, parsed `" 7 "` and read `true` as 1. Only a malformed result reaches
+  this path.
+- **Building an execution plan from a malformed result names what is wrong:** a missing `position`, axis, `ticks`, `item_type` or `orientation` by its path (such
+  as `'position.y'`), and a `score` that is not a list as `score must be a list of exact
+  integers`. The port used to read `0`, `""`, `false` and `{}` as an
+  empty score.
+
 ## [1.12.0]
 
 Corresponds to Packvium 1.12.0. Python, PHP, Java, .NET and Go return identical results at the
