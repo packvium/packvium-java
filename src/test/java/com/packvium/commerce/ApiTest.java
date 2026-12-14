@@ -75,6 +75,61 @@ class ApiTest {
                 + "integer", zone.getMessage());
     }
 
+    /** A whole number written as a float is that integer (A13-02); a fraction is still refused. Python's answers. */
+    @Test
+    void readsAWholeFloatAsTheInteger() {
+        Map<String, Object> result = Commerce.quote(json(TARIFFS), json("{\"carrier_id\":\"acme\","
+                + "\"service_id\":\"ground\",\"tariff_version\":1.0,\"zone\":\"zone-a\",\"actual_weight_g\":2000.0,"
+                + "\"volume_mm3\":1000000}"));
+        assertEquals(Commerce.canonicalJson(Commerce.quote(json(TARIFFS), json("{\"carrier_id\":\"acme\","
+                + "\"service_id\":\"ground\",\"tariff_version\":1,\"zone\":\"zone-a\",\"actual_weight_g\":2000,"
+                + "\"volume_mm3\":1000000}"))), Commerce.canonicalJson(result));
+        String request = "{\"carrier_id\":\"acme\",\"service_id\":\"ground\",\"tariff_version\":1,"
+                + "\"zone\":\"zone-a\",\"actual_weight_g\":%s,\"volume_mm3\":1}";
+        for (String refused : List.of("2000.5", "9007199254740992.0")) {
+            CommerceInputException error = assertThrows(CommerceInputException.class,
+                    () -> Commerce.quote(json(TARIFFS), json(request.formatted(refused))));
+            assertEquals("request.actual_weight_g: expected an exact integer", error.getMessage());
+        }
+    }
+
+    private static String rule(String operator, String value) {
+        return "{\"policy_rules\":[{\"rule_id\":\"r\",\"versions\":[{\"scope\":\"hazmat\",\"action\":\"reject\","
+                + "\"priority\":1,\"effective_at\":0,\"predicates\":[{\"scope\":\"hazmat\",\"field\":\"f\","
+                + "\"operator\":\"" + operator + "\",\"value\":" + value + "}]}]}]}";
+    }
+
+    private static Map<String, Object> decide(String operator, String value, String context) {
+        return Commerce.evaluatePolicy(json(rule(operator, value)),
+                json("{\"scope\":\"hazmat\",\"as_of\":0,\"context\":" + context + "}"));
+    }
+
+    /** {@code 2.0} and {@code 2} are one value on either side of a predicate, top-level or in a list. */
+    @Test
+    void aWholeFloatEqualsTheIntegerInAPolicy() {
+        String rejected = "{\"api_version\":1,\"decision\":{\"allowed\":false,\"citation\":{\"action\":\"reject\","
+                + "\"priority\":1,\"reason\":\"\",\"rule_id\":\"r\",\"version\":1},\"scope\":\"hazmat\"},"
+                + "\"status\":\"ok\"}";
+        assertEquals(rejected, Commerce.canonicalJson(decide("equals", "2.0", "{\"f\":2}")));
+        assertEquals(rejected, Commerce.canonicalJson(decide("equals", "2", "{\"f\":2.0}")));
+        assertEquals(rejected, Commerce.canonicalJson(decide("in", "[1, 2.0]", "{\"f\":2}")));
+    }
+
+    /** The first refusal is at the same path in every engine: keys in code-point order, quoted with repr(). */
+    @Test
+    void refusesAFractionInsideAPolicyValueOrContextAtItsPath() {
+        CommerceInputException value = assertThrows(CommerceInputException.class,
+                () -> decide("equals", "{\"b\":1.5,\"a\":[true,2.5]}", "{\"f\":1}"));
+        assertEquals("document.policy_rules[0].versions[0].predicates[0].value['a'][1]: expected an exact integer",
+                value.getMessage());
+        CommerceInputException nested = assertThrows(CommerceInputException.class,
+                () -> decide("equals", "1", "{\"z\":1.5,\"b\":{\"y\":true,\"x\":\"s\",\"w\":[null,0.5]}}"));
+        assertEquals("request.context['b']['w'][1]: expected an exact integer", nested.getMessage());
+        CommerceInputException quoted = assertThrows(CommerceInputException.class,
+                () -> decide("equals", "1", "{\"it's\":0.5}"));
+        assertEquals("request.context[\"it's\"]: expected an exact integer", quoted.getMessage());
+    }
+
     @Test
     void refusesAnIndexKeyedObjectWhereAnObjectBelongs() {
         CommerceInputException error = assertThrows(CommerceInputException.class,

@@ -120,6 +120,7 @@ public final class Recommendations {
      * @param publish performs the change and returns the version number it produced
      */
     public static ApprovalRecord approve(Recommendation recommendation, long at, LongSupplier publish) {
+        requireApprovalTime(at);
         long publishedVersion = publish.getAsLong();
         return new ApprovalRecord(recommendation.recommendationId(), at, publishedVersion);
     }
@@ -127,6 +128,7 @@ public final class Recommendations {
     /** Publish an approved catalog proposal through the real append-only catalog registry. */
     public static ApprovalRecord approveCatalog(Recommendation recommendation, CatalogRegistry registry,
             Snapshot snapshot, long approvedAt, long effectiveAt) {
+        requireApprovalTime(approvedAt);
         Version version = registry.publish(snapshot, effectiveAt, approvedAt,
                 "approved recommendation " + recommendation.recommendationId());
         return new ApprovalRecord(recommendation.recommendationId(), approvedAt, version.number());
@@ -136,8 +138,16 @@ public final class Recommendations {
     public static ApprovalRecord approvePolicy(Recommendation recommendation, PolicyRegistry registry, String ruleId,
             PolicyScope scope, PolicyAction action, List<Predicate> predicates, long priority, long approvedAt,
             long effectiveAt) {
+        requireApprovalTime(approvedAt);
         Rule rule = registry.publish(ruleId, scope, action, predicates, priority, effectiveAt,
                 "approved recommendation " + recommendation.recommendationId());
         return new ApprovalRecord(recommendation.recommendationId(), approvedAt, rule.version());
+    }
+
+    /** A registry append cannot be taken back, so a time the record would refuse is refused first. */
+    private static void requireApprovalTime(long approvedAt) {
+        if (approvedAt < 0) {
+            throw new IllegalArgumentException("approved_at cannot be negative");
+        }
     }
 }

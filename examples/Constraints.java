@@ -28,7 +28,7 @@ import java.util.Optional;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.12.0.jar examples/Constraints.java
+ *     java -cp target/packvium-1.13.0.jar examples/Constraints.java
  * </pre>
  *
  * <p>The solver's job is not only to fit boxes. Most real packing rules are refusals -- this
@@ -189,7 +189,41 @@ public final class Constraints {
         // Every reason code above is a fact about the request, not a solver failure -- which is
         // why `Explain.unpackedItem` can turn it into a sentence a customer is allowed to read.
 
+        // --------------------------------------------------------- rules on how a stack rests
+        //
+        // Two more rules, each shown the same way. The first is on the item, so the items change;
+        // the second is on the container, so the container changes and the items do not.
+
+        // `groundContactRule` says how many items an item above the floor may stand on. The
+        // default checks nothing. "single" means exactly one supporter, for a load that must not
+        // bridge a gap between two others. The plank below is the bay's full length, so on top
+        // of the two plinths it always spans both, and the rule sends it to a bay of its own.
+        List<Container> bay = List.of(Container.builder("bay", Dimensions.mm("800", "400", "400"))
+                .maxPayload(Weight.parse("100 kg")).build());
+        Item plinths = item("plinth", Dimensions.mm("400", "400", "300"), "5 kg")
+                .quantity(2).mustBeOnFloor(true).build();
+        Dimensions plank = Dimensions.mm("800", "400", "50");
+        compare(
+                "groundContactRule -- a plank that can only lie across two plinths, told to rest on one",
+                List.of(plinths, item("plank", plank, "3 kg").build()),
+                List.of(plinths, item("plank", plank, "3 kg").groundContactRule("single").build()),
+                bay);
+
+        // `maxStackDensity` is a floor-loading limit on the container: weight per square metre of
+        // base area. It is checked at every level of a stack, not only on the floor. One 100 kg
+        // crate on its 0.16 m2 base loads 625 kg/m2; two stacked load 1250 kg/m2 at the bottom,
+        // so a 1000 kg/m2 limit allows no stacking and the second pallet is its price.
+        List<Item> crates = List.of(item("crate", Dimensions.mm("400", "400", "300"), "100 kg").quantity(4).build());
+        Dimensions pallet = Dimensions.mm("800", "400", "600");
+        System.out.printf("\n%s\n", "maxStackDensity -- four crates stack two high; 1000 kg/m2 allows one high");
+        report("without the rule", crates, List.of(Container.builder("pallet", pallet)
+                .maxPayload(Weight.parse("1000 kg")).build()));
+        report("with the rule   ", crates, List.of(Container.builder("pallet", pallet)
+                .maxPayload(Weight.parse("1000 kg")).maxStackDensity(Weight.parse("1000 kg")).build()));
+
         overhang();
+        groundContact();
+        stackDensity(tin);
     }
 
     /**
@@ -228,6 +262,50 @@ public final class Constraints {
                         value(achieved, "length"), value(achieved, "width"), value(position, "x"),
                         value(position, "y"), placement.get("support_ratio"));
             }
+        });
+    }
+
+    /**
+     * The same item rule on a smaller scene. `groundContactRule` also takes "multiple", at least
+     * two supporters, and "covered", all four base corners over supporters.
+     *
+     * <p>A plank spans the shelf, and two blocks fill its floor. With no rule the plank bridges
+     * both blocks. Under "single" that is two supporters, so the plank moves to a shelf of its
+     * own. `mustBeOnFloor` on the blocks keeps the solver from laying the plank down first.
+     */
+    private static void groundContact() {
+        List<Container> span = List.of(container("span", Dimensions.mm("400", "100", "150")));
+        Item blocks = item("block", Dimensions.mm("200", "100", "100"), "2 kg")
+                .quantity(2).mustBeOnFloor(true).build();
+        Dimensions plank = Dimensions.mm("400", "100", "40");
+        compare(
+                "ground_contact_rule: a plank across two blocks, then allowed one supporter",
+                List.of(blocks, item("plank", plank, "1 kg").build()),
+                List.of(blocks, item("plank", plank, "1 kg").groundContactRule("single").build()),
+                span);
+    }
+
+    /**
+     * The floor-loading rule set against the item cap. `maxStackDensity` is the weight any unit
+     * may bear through its own footprint, itself included, per square metre. The tins are those
+     * of the `maxStackedItems` pair above, 800 g on a 150 x 150 mm footprint (0.0225 m2). Three
+     * high, the bottom tin carries 2.4 kg, which is 106.7 kg/m2. Four high it carries 3.2 kg,
+     * which is 142.2 kg/m2. So a 120 kg/m2 limit stops each column at three, as the item cap
+     * did, but for a reason that scales with weight rather than count.
+     */
+    private static void stackDensity(Dimensions tin) {
+        System.out.print("\nmax_stack_density\n");
+        Map<String, Optional<Weight>> limits = new LinkedHashMap<>();
+        limits.put("no limit", Optional.empty());
+        limits.put("120 kg per m2", Optional.of(Weight.parse("120 kg")));
+        limits.forEach((label, density) -> {
+            Container column = Container.builder("column", Dimensions.mm("160", "160", "600"))
+                    .maxPayload(Weight.parse("40 kg")).maxStackDensity(density.orElse(null)).build();
+            PackingResult outcome = new Packer(PackingConfig.balanced(SAFETY_FUSE_MS))
+                    .pack(List.of(item("tin", tin, "800 g").quantity(5).build()), List.of(column));
+            List<Integer> heights = outcome.containers().stream().map(packed -> packed.placements().size()).toList();
+            System.out.printf("  %-16s %d column(s), tins per column %s\n", label + ":", outcome.containers().size(),
+                    heights);
         });
     }
 

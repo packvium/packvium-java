@@ -10,9 +10,11 @@ import java.util.Optional;
  * One condition over the caller-supplied context: context[field] &lt;op&gt; value (or, for
  * EXISTS/ABSENT, just whether field is present).
  *
- * <p>Values are the JSON values {@link com.packvium.serialization.JsonReader} yields. A
- * number that is not an exact 64-bit integer is a float to the PHP engine, and a float
- * never equals anything there, so it never equals anything here either.
+ * <p>Values are the JSON values {@link com.packvium.serialization.JsonReader} yields. The
+ * commerce document and request hold every number in a value or context to an exact integer
+ * first ({@code Shape.exactValue}), so {@code 2.0} arrives here as 2. A
+ * number that is still not a {@code Long} -- only a direct caller can pass one -- never equals
+ * anything.
  */
 public record Predicate(PolicyScope scope, String field, PolicyOperator operator, Optional<Object> value) {
     public Predicate {

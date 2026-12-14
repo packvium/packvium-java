@@ -88,7 +88,8 @@ public final class Api {
         Shape.keys(request, "request", List.of("scope", "context"), List.of("as_of", "rule_versions"));
         String pin = exactlyOne(request, "request", List.of("as_of", "rule_versions"));
         PolicyScope scope = Shape.enumCase(PolicyScope::tryFrom, request.get("scope"), "request.scope");
-        Map<String, Object> context = Shape.map(request.get("context"), "request.context");
+        Map<String, Object> context = Shape.exactMap(
+                Shape.map(request.get("context"), "request.context"), "request.context");
 
         try {
             return ok("decision", decide(loaded.policies(), scope, context, request, pin).toArray());

@@ -18,11 +18,11 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages.
+> **Version 1.13.0.** This release corresponds to Packvium 1.13.0 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
-> can still change what an answer reports -- 1.12.0 refuses a request whose containers cost
-> more than 2^53 - 1 minor units in all, and lists unpacked items in request order -- so read
-> the [changelog](CHANGELOG.md) before you upgrade.
+> can still change what an answer reports -- 1.13.0 refuses a fractional number in a commerce
+> policy value or request context, and an execution plan whose ticks or scores are not exact
+> integers -- so read the [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -30,6 +30,7 @@ that package.
 - [Quick start](#quick-start)
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
+- [Errors](#errors)
 - [Limits on money and measures](#limits-on-money-and-measures)
 - [Validating a result](#validating-a-result)
 - [The lower bound and the gap](#the-lower-bound-and-the-gap)
@@ -39,6 +40,7 @@ that package.
 - [Nested packing](#nested-packing)
 - [Placement ids](#placement-ids)
 - [Weight rebalancing](#weight-rebalancing)
+- [Solver profiles](#solver-profiles)
 - [Commerce: quotes, policy and catalogs](#commerce-quotes-policy-and-catalogs)
 - [Execution plans](#execution-plans)
 - [Operational artifacts](#operational-artifacts)
@@ -61,20 +63,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.12.0</version>
+    <version>1.13.0</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.12.0")
+implementation("com.packvium:packvium:1.13.0")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.12.0'
+implementation 'com.packvium:packvium:1.13.0'
 ```
 
 The jar has no dependencies of its own.
@@ -192,30 +194,8 @@ System.out.println(result.get("status"));         // optimal -- eight cubes fill
 System.out.println(JsonWriter.write(result));      // the full result document
 ```
 
-A request no engine may answer throws `InvalidRequestException`, an
-`IllegalArgumentException` that names the bad value the way every engine names it:
-`errorCode()` is `invalid_request`, `reason()` one of a closed set (`missing_field`,
-`wrong_type`, `below_minimum`, `above_maximum`, `negative_measure`, `invalid_unit`,
-`duplicate_id`, `not_allowed`, `invalid_value`), `field()` the RFC 6901 JSON Pointer of the
-value, and the message is the same text in every engine:
-
-```java
-import com.packvium.serialization.InvalidRequestException;
-import com.packvium.serialization.JsonReader;
-import com.packvium.serialization.RequestPacker;
-
-try {
-    RequestPacker.pack(JsonReader.parse("""
-            {"items": [{"id": "box", "quantity": 0,
-                        "dimensions": {"length": "50", "width": "50", "height": "50"}}],
-             "containers": [{"id": "carton",
-                             "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
-            """));
-} catch (InvalidRequestException refused) {
-    System.out.println(refused.getMessage());      // invalid_request: /items/0/quantity: must be at least 1
-    System.out.println(refused.reason());          // below_minimum
-}
-```
+A request that breaks one of the rules below is refused before anything is solved;
+[Errors](#errors) shows what you catch and how to read it.
 
 Every schema minimum is enforced, and so is the physics: no length or weight is negative.
 `configuration` and its `effort_budget` are closed objects, as the schema declares them: a
@@ -279,18 +259,81 @@ try {
 }
 ```
 
-A value the rules do not name but the model cannot be built from arrives with reason
-`invalid_value` and field `""`. A combination the engine does not implement, such as a
-`pallet_overhang_limit` beside axles or a made-to-measure container with obstacles, is refused
-with `UnsupportedFeatureException` (`unsupported_feature`) rather than silently ignored. The
-typed API's own refusals are
-`IllegalArgumentException`s with names to catch: `UnsupportedFeatureException`,
-`UnknownSolverException` (a `solvers` entry the engine does not have),
-`UnknownObjectiveException` (an objective it does not know, or one the request cannot price)
-and `PolicyException` (a policy the engine cannot honour exactly as written).
-[`examples/Errors.java`](examples/Errors.java) turns a refused request into an HTTP answer. To
-get the JSON form of a result you built with domain objects, use
+To get the JSON form of a result you built with domain objects, use
 `new ResultEncoder("mm", "g").encode(result)`.
+
+## Errors
+
+A request that no engine may answer throws `InvalidRequestException`
+(`com.packvium.serialization`), an `IllegalArgumentException`, before anything is solved. It
+names the problem instead of describing it:
+
+```java
+import com.packvium.serialization.InvalidRequestException;
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
+
+try {
+    RequestPacker.pack(JsonReader.parse("""
+            {"items": [{"id": "box", "quantity": 0,
+                        "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+             "containers": [{"id": "carton",
+                             "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+            """));
+} catch (InvalidRequestException refused) {
+    System.out.println(refused.errorCode());       // invalid_request
+    System.out.println(refused.reason());          // below_minimum
+    System.out.println(refused.field());           // /items/0/quantity -- a JSON Pointer into your request
+    System.out.println(refused.getMessage());      // invalid_request: /items/0/quantity: must be at least 1
+}
+```
+
+`reason()` is one of `missing_field`, `wrong_type`, `below_minimum`, `above_maximum`,
+`negative_measure`, `invalid_unit`, `duplicate_id`, `not_allowed` or `invalid_value`.
+`field()` is an RFC 6901 JSON Pointer: `~1` stands for `/` and `~0` for `~` inside a key, and
+`""` means the request as a whole, whose message is then `invalid_request: <detail>`. A value
+the rules do not name but the model cannot be built from is `invalid_value` with field `""`.
+The message is the same in every Packvium engine. Branch on `reason()` and `field()`, and show
+the message to a person.
+
+`FixedPlacementException` (`com.packvium.validation`) is a subclass, so one `catch` covers both.
+Its `errorCode()` is `invalid_fixed_placement` and its message `invalid_fixed_placement:
+<detail>`, without the field. The reason is `malformed` (`field()` points at the bad value),
+`invalid_value` (a `placement_id` that is not the one the entry's own fields spell, or a
+signed orientation on an item that is not a `convex_hull`) or `cannot_hold` (the fixed items
+are not a valid packing on their own, and `field()` is `/fixed_placements`).
+
+A request that breaks several rules reports the first one, in a fixed order that does not
+depend on how the request was written: an unsupported field, then `units`, `output`,
+`currency`, `configuration`, each item, the item ids, each container, the container ids and
+the fixed placements. A field or combination this engine does not implement throws
+`UnsupportedFeatureException` (`com.packvium.serialization`) before any request error. It is an
+`IllegalArgumentException` but not an `InvalidRequestException`, and has no reason or field:
+its message starts `unsupported_feature:` and names what is refused. Every field the schema
+names is implemented, so only combinations no engine answers reach it, such as a
+`pallet_overhang_limit` beside axles (`container.pallet_overhang_limit+axles`) or a
+made-to-measure container with obstacles.
+
+An unknown `objective`, access direction or `solvers` entry in a JSON request is refused with
+reason `not_allowed` and the JSON Pointer of the bad value. Built in Java, the same mistakes
+keep their own `IllegalArgumentException`s: `UnknownObjectiveException` (an objective the
+engine does not know, or one the request cannot price) and `UnknownSolverException`. An unknown
+direction on `Container.builder(...).accessDirections(...)` is a plain
+`IllegalArgumentException` (`unknown movement direction <name>`), where Python raises
+`InvalidDirectionError`; this port throws `InvalidDirectionError` only from
+`com.packvium.sequence`. `PolicyException` is a policy the engine cannot honour exactly as
+written. A builder's own refusal is an `ObjectRefusal`, as
+[Packing with domain objects](#packing-with-domain-objects) shows.
+
+The commerce API throws `CommerceInputException` (`com.packvium.commerce`), an
+`IllegalArgumentException`, for a tariff document or quote request that is not well formed;
+see [Commerce](#commerce-quotes-policy-and-catalogs).
+[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/ERRORS.md)
+lists every reason, the order and how to handle each case.
+
+A request that is valid but does not fit completely is not an error: the result lists what
+was left out, and why, in `unpacked_items`. [`examples/Errors.java`](examples/Errors.java)
+turns all of these into HTTP answers.
 
 ## Limits on money and measures
 
@@ -560,7 +603,7 @@ System.out.println(placement.get("orientation"));     // -L-W+H
 The objective decides which of several valid packings wins. There are seven:
 `default`, `lowest_cost`, `shipping_cost`, `lowest_landed_cost`, `open_dimension_height`,
 `maximum_value` and `maximum_volume`. Choose one, and a solver profile (`FAST`, `BALANCED`, `QUALITY`,
-`EXACT_SMALL`), on the configuration:
+`EXACT_SMALL`; see [Solver profiles](#solver-profiles)), on the configuration:
 
 ```java
 import com.packvium.config.PackingConfig;
@@ -794,6 +837,37 @@ Under `lowest_landed_cost` it refuses what `Packer` refuses, and never makes a m
 bill a container past its rate table. [`examples/Rebalancing.java`](examples/Rebalancing.java)
 evens out two pallets of paint.
 
+## Solver profiles
+
+`solver_profile` in JSON, or the `SolverProfile` on a `PackingConfig`, picks how hard the
+search tries:
+
+| Profile | What it runs |
+| --- | --- |
+| `fast` | One ordering and one solver, plus one homogeneous-block start when the order has more than one item type. |
+| `balanced` (default) | The extreme-point and layer searches over several item orderings, plus a homogeneous-block start. |
+| `quality` | More orderings, more searches (homogeneous blocks, extreme points, maximal spaces, layers), a beam over container plans, and exact search for small orders. Slower. |
+| `exact_small` | Bounded exact search when the order has at most `exact_item_limit` items (7, counting quantity). Above that, the `balanced` searches without its block start. |
+
+Over JSON every profile defaults to `time_limit_ms` 1000, eight orderings (one under `fast`)
+and `alternatives: 3`, the winner included. JSON `quality` also raises the candidates per item
+and the beam width to 16, and the container-plan node limit to 100,000.
+
+The factory methods set more per profile, as Python's constructors do, but their signatures
+differ. `PackingConfig.fast(timeLimitMs)` has no default: you pass the time limit, and it keeps
+1 ranked answer. `balanced()` uses 1000 ms and `balanced(timeLimitMs)` your own. `quality()`
+uses 5000 ms, 24 orderings and 5 ranked answers, with the JSON `quality` breadth, and
+`exactSmall()` uses 10000 ms; neither takes a time limit. `PackingConfig.builder(profile)`
+starts from the JSON defaults without the `quality` breadth, so
+`builder(SolverProfile.QUALITY).build()` searches with one candidate per item and no beam
+unless you set `maxCandidatesPerItem`, `containerPlanBeamWidth` and `containerPlanNodeLimit`.
+So `"solver_profile": "quality"` in JSON searches less than `PackingConfig.quality()` unless you
+set `multi_start_orders`, `alternatives` and `time_limit_ms` to match.
+
+An `effort_budget` (`builder(...).effortBudget(new EffortBudget(...))` in Java) makes any
+profile reproducible; see [Determinism](#determinism). The cross-engine detail is in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUIDE.md#choosing-a-solver-profile).
+
 ## Commerce: quotes, policy and catalogs
 
 `com.packvium.commerce.Api` prices a shipment against a versioned tariff, evaluates an
@@ -904,7 +978,8 @@ kept, and the solve packs around them with their weight, support and top load co
 come back with `"fixed": true`, and the independent validator refuses an answer that drops,
 moves or invents one. A fixed set that is not the schema's shape, or that cannot hold on its
 own, is refused before any search with `FixedPlacementException` (`invalid_fixed_placement`,
-reason `malformed` or `cannot_hold`), a subclass of `InvalidRequestException`. The typed API
+reason `malformed`, `invalid_value` or `cannot_hold`; see [Errors](#errors)), a subclass of
+`InvalidRequestException`. The typed API
 takes them too: `new Packer(config).pack(items, containers, fixedPlacements)`.
 
 A plan revision (`packvium-plan-revision/v1`) is the record of what changed after a plan was
@@ -1126,7 +1201,7 @@ the validator rejects and a refused self-citation.
 
 ## Examples
 
-The [`examples/`](examples) directory has twenty-one runnable files. Each can be read from top to
+The [`examples/`](examples) directory has twenty-three runnable files. Each can be read from top to
 bottom and run with the JDK source launcher, with no project set up around it. The test suite
 runs every example and checks its output against a recorded copy; the output uses the notation
 shared by every Packvium language.
@@ -1136,18 +1211,20 @@ shared by every Packvium language.
 | [`Checkout.java`](examples/Checkout.java) | A shop's checkout: a cart mapped onto a request and the parcels read back, with the cheapest cartons chosen. |
 | [`Fulfilment.java`](examples/Fulfilment.java) | An order from paid to labelled: a policy rule picks the service, the order is packed under its constraints, `ResultValidator` checks the plan, and each parcel is priced from a pinned tariff. |
 | [`Basic.java`](examples/Basic.java) | The smallest useful call: items go in and placements come out. |
-| [`Objectives.java`](examples/Objectives.java) | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently. |
-| [`Constraints.java`](examples/Constraints.java) | Upright-only, floor-only, top-load limits and tags, how to read why an item was refused, and a pallet whose load overhangs its deck. |
+| [`Objectives.java`](examples/Objectives.java) | All seven objectives, on loads where they choose differently, `maximum_volume` keeping one big item over two small ones. |
+| [`Constraints.java`](examples/Constraints.java) | Upright-only, floor-only, top-load limits and tags, how to read why an item was refused, a pallet whose load overhangs its deck, `groundContactRule` and `maxStackDensity`. |
 | [`Limits.java`](examples/Limits.java) | Fleet and vehicle limits: obstacles, `max_items`, tag limits, eligible container tags and `max_containers`. |
 | [`Trucking.java`](examples/Trucking.java) | A van with axle ratings on a three-stop route: axle loads, unloading and loading order, and what the driver can reach. |
 | [`FixedPlacements.java`](examples/FixedPlacements.java) | Pack a trailer that is already partly loaded, and see what is refused when the record cannot be true. |
 | [`Rebalancing.java`](examples/Rebalancing.java) | Even out the weight across pallets after packing. |
+| [`Policy.java`](examples/Policy.java) | Named, versioned policy rules in the request: segregation everywhere, a rated box only at one facility, and a refusal that cites the rule. |
+| [`StackingGroups.java`](examples/StackingGroups.java) | Which goods may rest directly on which: `stacking_group` and `accepts_stacking_groups`, and the validator naming a drum on the glass. |
 | [`Units.java`](examples/Units.java) | Why there are no floats: fractional inches, exact ticks, and a refusal caused by a single tick. |
 | [`Serialization.java`](examples/Serialization.java) | The JSON contract, and which mistakes are refused and which are ignored. |
 | [`Errors.java`](examples/Errors.java) | Turn a refused request into a useful answer, the way a web handler would. |
 | [`Reproducibility.java`](examples/Reproducibility.java) | The same answer on every run: an effort budget instead of a clock, and how to read `termination`. |
 | [`Extensions.java`](examples/Extensions.java) | Rules the request has no field for: a custom constraint, solution scorer and container selector. |
-| [`Shapes.java`](examples/Shapes.java) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, a hull turned by a signed rotation, a gusseted pouch, and a cushion that compresses until the crush limit refuses it. |
+| [`Shapes.java`](examples/Shapes.java) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, a hull turned by a signed rotation, a gusseted pouch, a pouch standing on its bottom gusset, and a cushion that compresses until the crush limit refuses it. |
 | [`Nested.java`](examples/Nested.java) | Units go into cartons and cartons go onto a pallet, in one call, greedily and with a beam across levels. |
 | [`Commerce.java`](examples/Commerce.java) | Rate a shipment, apply an eligibility rule and pin a catalog version. |
 | [`Execution.java`](examples/Execution.java) | Turn a result into a work order, then let an operator pin a box and see both ways a lock can fail. |
@@ -1159,7 +1236,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.12.0.jar examples/Checkout.java
+java -cp target/packvium-1.13.0.jar examples/Checkout.java
 ```
 
 ## Command line
@@ -1170,7 +1247,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.12.0.jar
+  | java -jar target/packvium-1.13.0.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -1224,8 +1301,8 @@ The Java port differs from the others in a few places:
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.12.0
-corresponds to Packvium 1.12.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.13.0
+corresponds to Packvium 1.13.0.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

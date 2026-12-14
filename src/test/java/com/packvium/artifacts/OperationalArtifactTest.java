@@ -10,6 +10,7 @@ import com.packvium.execution.Plan;
 import com.packvium.serialization.JsonReader;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -177,7 +178,7 @@ class OperationalArtifactTest {
     void thePlanInsideIsExactlyThePlanBuilderOutput() {
         Map<String, Object> artifact = artifact();
         assertEquals(OperationalArtifact.FORMAT, artifact.get("format"));
-        assertEquals("1.12.0", artifact.get("suite_version"));
+        assertEquals("1.13.0", artifact.get("suite_version"));
         assertEquals(Plan.canonicalJson(Plan.build(request(), result(), REVERSED)),
                 Plan.canonicalJson(asMap(artifact.get("plan"))));
     }
@@ -410,15 +411,23 @@ class OperationalArtifactTest {
         assertEquals("number_out_of_range", code(() -> OperationalArtifact.build(request(), result)));
     }
 
-    /** Python's {@code int(1e300)} is exact, so the canonical writer, not the plan, refuses it. */
+    /**
+     * An integer tick past 64 bits is exact, so the canonical writer, not the plan, refuses it; the
+     * float {@code 1e300} is no exact integer, and the plan refuses it (A13-04). Python's codes.
+     */
     @Test
     void aPositionTickPastSixtyFourBitsIsOutOfRangeNotABadPlan() {
         for (String axis : List.of("x", "y", "z")) {
-            Map<String, Object> result = result(changed -> {
+            Map<String, Object> wide = result(changed -> {
+                asMap(asMap(firstPlacement(changed).get("position")).get(axis)).put("ticks", BigInteger.TEN.pow(300));
+                return changed;
+            });
+            assertEquals("number_out_of_range", code(() -> OperationalArtifact.build(request(), wide)), axis);
+            Map<String, Object> floating = result(changed -> {
                 asMap(asMap(firstPlacement(changed).get("position")).get(axis)).put("ticks", new BigDecimal("1e300"));
                 return changed;
             });
-            assertEquals("number_out_of_range", code(() -> OperationalArtifact.build(request(), result)), axis);
+            assertEquals("invalid_plan_input", code(() -> OperationalArtifact.build(request(), floating)), axis);
         }
     }
 
@@ -523,16 +532,14 @@ class OperationalArtifactTest {
         assertEquals("invalid_value", code(() -> ArtifactExports.workOrderHtml(OperationalArtifact.build(request(), result))));
     }
 
-    /** A fractional score is carried, as Python carries it, and the sheet refuses to print it. */
+    /** A fractional score is no exact integer: the plan refuses it, as Python's does (A13-04), never truncating it. */
     @Test
-    void aFractionalScoreIsRefusedByTheWorkOrderNotTruncated() {
+    void aFractionalScoreIsRefusedByThePlanNotTruncated() {
         Map<String, Object> result = result(changed -> {
             changed.put("score", List.of(new BigDecimal("1.5"), 0L));
             return changed;
         });
-        Map<String, Object> artifact = OperationalArtifact.build(request(), result);
-        assertTrue(ArtifactExports.json(artifact).contains("\"score\":[1.5,0]"));
-        assertEquals("invalid_value", code(() -> ArtifactExports.workOrderHtml(artifact)));
+        assertEquals("invalid_plan_input", code(() -> OperationalArtifact.build(request(), result)));
     }
 
     @Test

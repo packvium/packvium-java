@@ -1,8 +1,9 @@
 package com.packvium.commerce;
 
 import com.packvium.commerce.catalog.CatalogException;
-import com.packvium.support.CanonicalJson;
+import com.packvium.support.JsonValue;
 import com.packvium.support.PhpArrays;
+import com.packvium.support.PythonRepr;
 import com.packvium.commerce.policy.PolicyException;
 import com.packvium.support.SortKey;
 import java.util.ArrayList;
@@ -59,15 +60,49 @@ public final class Shape {
     }
 
     public static long integer(Object value, String path) {
-        // A JSON boolean where an exact integer belongs is a caller mistake, not a 0 or 1;
-        // a number past 64 bits is a float to the reference port and refused the same way.
-        // Past 2^53 - 1 JavaScript has already rounded the JSON number, so every engine holds
-        // commerce integers to the safe ceiling.
-        if (!(value instanceof Long number) || number > CanonicalJson.MAX_EXACT_MAGNITUDE
-                || number < -CanonicalJson.MAX_EXACT_MAGNITUDE) {
-            throw fail(path, "expected an exact integer");
+        // A JSON boolean where an exact integer belongs is a caller mistake, not a 0 or 1. A
+        // whole number written as a float (2.0) is that integer, because JavaScript cannot tell
+        // 2.0 from 2 once the JSON is parsed. Past 2^53 - 1 JavaScript has already rounded the
+        // JSON number, so every engine holds commerce integers to the safe ceiling.
+        return JsonValue.integer(value).orElseThrow(() -> fail(path, "expected an exact integer"));
+    }
+
+    /**
+     * A predicate value or context entry with every number in it held to {@link #integer}.
+     * Strings, booleans and null pass through; lists and objects are walked, an object's keys
+     * in code-point order so the first refusal is the same one in every engine. An object keeps
+     * its own key order in the copy returned. O(size of the value), plus O(k log k) per object
+     * of k keys.
+     */
+    public static Object exactValue(Object value, String path) {
+        if (JsonValue.isNumber(value)) {
+            return integer(value, path);
         }
-        return number;
+        if (value instanceof Map<?, ?> object) {
+            return exactMap(object, path);
+        }
+        if (value instanceof List<?> list) {
+            List<Object> walked = new ArrayList<>(list.size());
+            for (int index = 0; index < list.size(); index++) {
+                walked.add(exactValue(list.get(index), path + "[" + index + "]"));
+            }
+            return walked;
+        }
+        return value;
+    }
+
+    /** {@link #exactValue} over an object's members; the key is quoted as the reference quotes it, with repr(). */
+    public static Map<String, Object> exactMap(Map<?, ?> object, String path) {
+        Map<String, Object> members = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> member : object.entrySet()) {
+            members.put(member.getKey().toString(), member.getValue());
+        }
+        List<String> keys = new ArrayList<>(members.keySet());
+        keys.sort(SortKey::compareCodePoints);
+        for (String key : keys) {
+            members.put(key, exactValue(members.get(key), path + "[" + PythonRepr.string(key) + "]"));
+        }
+        return members;
     }
 
     public static String text(Object value, String path) {

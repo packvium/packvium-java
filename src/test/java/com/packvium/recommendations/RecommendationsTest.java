@@ -11,6 +11,7 @@ import com.packvium.commerce.policy.PolicyOperator;
 import com.packvium.commerce.policy.PolicyRegistry;
 import com.packvium.commerce.policy.PolicyScope;
 import com.packvium.commerce.policy.Predicate;
+import com.packvium.commerce.policy.RuleNotFoundException;
 import com.packvium.simulation.MismatchedOrderCorpusError;
 import com.packvium.simulation.OrderRunResult;
 import com.packvium.simulation.ScenarioResult;
@@ -206,6 +207,30 @@ class RecommendationsTest {
                     10, 1_000, 2_000);
             assertEquals(1, record.publishedVersion());
             assertEquals("rec-1", record.recommendationId());
+        }
+
+        /** A registry append cannot be taken back, so the time is checked before anything publishes. */
+        @Test
+        void aNegativeApprovalTimePublishesNothing() {
+            List<Integer> calls = new ArrayList<>();
+            assertRefusedAsNegative(() -> Recommendations.approve(recommendation(), -1, () -> {
+                calls.add(1);
+                return 7;
+            }));
+            CatalogRegistry catalogs = new CatalogRegistry("cartons");
+            assertRefusedAsNegative(() -> Recommendations.approveCatalog(recommendation(), catalogs, new Snapshot(),
+                    -1, 2_000));
+            PolicyRegistry policies = new PolicyRegistry();
+            assertRefusedAsNegative(() -> Recommendations.approvePolicy(recommendation(), policies, "no-hazmat-air",
+                    PolicyScope.HAZMAT, PolicyAction.REJECT, List.of(), 10, -1, 2_000));
+            assertEquals(List.of(), calls);
+            assertEquals(List.of(), catalogs.versions());
+            assertThrows(RuleNotFoundException.class, () -> policies.version("no-hazmat-air", 1));
+        }
+
+        private void assertRefusedAsNegative(org.junit.jupiter.api.function.Executable approval) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, approval);
+            assertEquals("approved_at cannot be negative", refused.getMessage());
         }
 
         /** Structural, not a convention: the proposal path takes no registry, so it cannot reach a mutation. */
