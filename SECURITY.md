@@ -43,7 +43,11 @@ The realistic risks are therefore about untrusted **input**:
   bill past it in all. A commerce integer outside plus or minus 2^53 - 1 is refused. A measure
   written as a string is read by one grammar, without exponents, trimmed of ASCII spaces only
   and read only to its 64th significant digit, so a long one is refused in time linear in its
-  length. A bare JSON number is read in full, so cap the size of a request.
+  length. A bare JSON integer is read exactly up to 4,300 digits and past that as plus or
+  minus 10^4300, which is past every bound, so a megabyte-long one is refused by its sign in
+  time linear in its length. A bare number with a fraction or an exponent longer than 4,300
+  characters is read as the `double` it rounds to, so a megabyte-long one is refused at its
+  field in under a second (before 1.14.0, about 35 seconds).
   Large values within range still cost time and memory, so validate dimensions against a sane
   maximum before passing them in.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an

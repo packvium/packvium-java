@@ -1,10 +1,13 @@
 package com.packvium.cli;
 
+import com.packvium.outcomes.OutcomeEvent;
 import com.packvium.revisions.PlanRevision;
 import com.packvium.revisions.PlanRevisionException;
 import com.packvium.revisions.RevisionIssue;
+import com.packvium.revisions.RevisionOutcomes;
 import com.packvium.serialization.InvalidRequestException;
 import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.JsonWriter;
 import com.packvium.serialization.RequestPacker;
 import com.packvium.serialization.UnsupportedFeatureException;
 import com.packvium.support.CanonicalJson;
@@ -24,8 +27,11 @@ import java.util.Map;
  * text-or-null, "json": text-or-null}}. {@code admit} packs a request through the engine's
  * ordinary JSON entry point and reports a request refusal, if any, with its {@code reason} and
  * {@code field} as well. {@code validate} judges its {@code request} and {@code result} (JSON text or
- * documents) with the result validator and prints {@link ValidateMain}'s outcome line instead. A refusal is an outcome, not a failure, so the harness exits 0 unless it
- * cannot run at all; any other failure of an op other than {@code admit} stops it.
+ * documents) with the result validator and prints {@link ValidateMain}'s outcome line instead.
+ * {@code pack} answers the result document the command line writes to stdout for the same request,
+ * and reports a refusal exactly as {@code admit} does. A refusal is an outcome, not a failure, so
+ * the harness exits 0 unless it cannot run at all; any other failure of an op other than
+ * {@code admit} or {@code pack} stops it.
  */
 public final class RevisionProbeMain {
     private RevisionProbeMain() {
@@ -46,7 +52,7 @@ public final class RevisionProbeMain {
 
     private static Map<String, Object> outcome(Map<?, ?> testCase) {
         Map<String, Object> outcome = new LinkedHashMap<>();
-        boolean admit = "admit".equals(testCase.get("op"));
+        boolean admit = "admit".equals(testCase.get("op")) || "pack".equals(testCase.get("op"));
         try {
             String answer = answer(testCase);
             outcome.put("error", null);
@@ -94,12 +100,29 @@ public final class RevisionProbeMain {
             case "verify" -> PlanRevision.canonicalJson(issues(PlanRevision.verifyChain(testCase.get("revisions"),
                     testCase.get("artifacts"))));
             case "digest" -> PlanRevision.digest(testCase.get("document"));
+            case "outcome_events" -> PlanRevision.canonicalJson(outcomeEvents(testCase));
             case "admit" -> {
                 RequestPacker.pack(testCase.get("request"));
                 yield "admitted";
             }
+            case "pack" -> JsonWriter.write(RequestPacker.pack(testCase.get("request")));
             default -> throw new IllegalArgumentException("unknown op " + testCase.get("op"));
         };
+    }
+
+    private static List<Map<String, Object>> outcomeEvents(Map<?, ?> testCase) {
+        List<Map<String, Object>> listed = new ArrayList<>();
+        for (OutcomeEvent event : RevisionOutcomes.events(testCase.get("revision"),
+                (String) testCase.get("decision_id"), ((Number) testCase.get("recorded_at")).longValue())) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("event_id", event.eventId());
+            entry.put("decision_id", event.decisionId());
+            entry.put("event_type", event.eventType().value());
+            entry.put("payload", event.payload());
+            entry.put("recorded_at", event.recordedAt());
+            listed.add(entry);
+        }
+        return listed;
     }
 
     private static List<Map<String, Object>> issues(List<RevisionIssue> issues) {

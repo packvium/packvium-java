@@ -3,6 +3,7 @@ package com.packvium.validation;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,6 +55,12 @@ final class Json {
 
     static Object get(Object value, String key) {
         return get(value, key, null);
+    }
+
+    /** An optional request field as every engine reads it: absent or null is its default (F-9). */
+    static Object field(Object value, String key, Object fallback) {
+        Object found = get(value, key);
+        return found == null ? fallback : found;
     }
 
     /** Python's {@code d[key]}. */
@@ -116,6 +123,56 @@ final class Json {
             return flag ? BigInteger.ONE : BigInteger.ZERO;
         }
         return strictInt(value);
+    }
+
+    /**
+     * A decoded document in the number types {@link com.packvium.serialization.JsonReader} gives: a
+     * caller's {@code Integer}, {@code Short} or {@code Byte} becomes a {@code Long}, a finite
+     * {@code Double} or {@code Float} the {@code BigDecimal} its shortest decimal spelling reads as,
+     * as {@code JsonReader} reads the text {@code 8.0}. One pass over the document, O(size).
+     *
+     * @throws IllegalArgumentException for a non-finite number, a key that is not a string, or a
+     *     value that is not a map, list, string, number, boolean or null
+     */
+    static Object decodedTree(Object value) {
+        if (value == null || value instanceof String || value instanceof Boolean || value instanceof Long
+                || value instanceof BigInteger || value instanceof BigDecimal) {
+            return value;
+        }
+        if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+            return ((Number) value).longValue();
+        }
+        if (value instanceof Float single) {
+            // Widened to a double, 0.1f would spell 0.10000000149011612; its own spelling is 0.1.
+            return finite(single.doubleValue(), Float.toString(single));
+        }
+        if (value instanceof Double number) {
+            return finite(number, Double.toString(number));
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(element -> copy.add(decodedTree(element)));
+            return copy;
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) {
+                    throw new IllegalArgumentException("a decoded document holds the non-string key " + entry.getKey());
+                }
+                copy.put(key, decodedTree(entry.getValue()));
+            }
+            return copy;
+        }
+        throw new IllegalArgumentException("a decoded document holds a " + value.getClass().getName()
+                + ", which is not a JSON value");
+    }
+
+    private static BigDecimal finite(double number, String spelling) {
+        if (!Double.isFinite(number)) {
+            throw new IllegalArgumentException("a decoded document holds the non-finite number " + spelling);
+        }
+        return new BigDecimal(spelling);
     }
 
     /** {@code isinstance(value, int) and not isinstance(value, bool)}. */

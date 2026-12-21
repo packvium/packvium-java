@@ -61,7 +61,7 @@ final class CutBoxStock {
                 continue;
             }
             Optional<Long> instance = JsonValue.integer(
-                    placement.containsKey("container_instance") ? placement.get("container_instance") : 1L);
+                    placement.get("container_instance") != null ? placement.get("container_instance") : 1L);
             String stockId = machineId + "@" + revision + "#" + instance.map(String::valueOf).orElse("None");
             if (!named.containsKey(stockId)) {
                 if (cuts == null) {

@@ -49,7 +49,9 @@ public final class RequestRules {
             Map.entry("exact_item_limit", 1L), Map.entry("multi_start_orders", 1L),
             Map.entry("max_candidates_per_item", 1L), Map.entry("max_candidate_points", 16L),
             Map.entry("container_plan_beam_width", 1L), Map.entry("container_plan_node_limit", 1L),
-            Map.entry("dimensional_weight_divisor", 1L));
+            Map.entry("dimensional_weight_divisor", 1L),
+            // D-5: a seed is any exact integer, so its floor is the range's own.
+            Map.entry("seed", -CanonicalJson.MAX_EXACT_MAGNITUDE));
     static final List<String> EFFORT_LIMITS = List.of("max_candidates_evaluated", "max_placement_attempts",
             "max_search_nodes", "max_restarts");
     /** Every key the request schema's {@code configuration} declares; it sets {@code additionalProperties: false}. */
@@ -61,6 +63,7 @@ public final class RequestRules {
             "solver_profile", "solvers", "time_limit_ms");
     private static final List<String> SIDES = List.of("length", "width", "height");
     /** The item fields the request schema types {@code boolean}, in schema order. */
+    private static final List<String> ITEM_TAG_LISTS = List.of("tags", "incompatible_tags", "eligible_container_tags");
     private static final List<String> ITEM_BOOLEANS = List.of("keep_upright", "stackable", "must_be_on_floor");
     private static final List<String> AXES = List.of("x", "y", "z");
     private static final String WEIGHT_UNIT = "g";
@@ -68,6 +71,11 @@ public final class RequestRules {
     public static final BigInteger MAX_LENGTH_TICKS = MeasureReading.ceiling(Kind.LENGTH);
     /** A weight, and every item's weight times its quantity plus the heaviest tare: a signed long. */
     public static final BigInteger MAX_WEIGHT_TICKS = MeasureReading.ceiling(Kind.WEIGHT);
+    /**
+     * Every engine solves one instance per unit and lists each unpacked one, so the request's units
+     * in all are capped where every engine can still answer (owner decision, 2026-12-16).
+     */
+    public static final long MAX_ITEM_UNITS = 1_000_000L;
     /** What one box may enclose, in cubic ticks: the largest volume a bound can sum. */
     public static final BigInteger MAX_VOLUME_TICKS3 = BigInteger.TEN.pow(30);
     /** Container fields a flat bag refuses, in reporting order. */
@@ -105,6 +113,28 @@ public final class RequestRules {
         requireUniqueIds(identifiers(containers), "containers");
         totalWeight(items, containers, unit);
         totalMoney(items, containers, unit);
+        List<Long> quantities = new ArrayList<>(items.size());
+        for (Object raw : items) {
+            Object quantity = ((Map<?, ?>) raw).get("quantity");
+            quantities.add(quantity == null ? 1L : JsonValue.integer(quantity).orElseThrow());
+        }
+        totalItemUnits(quantities);
+        totalBilledWeight((Map<?, ?>) request.get("configuration"), items, containers, unit);
+    }
+
+    /**
+     * The items' quantities in all against {@link #MAX_ITEM_UNITS}, checked before any solver makes
+     * one instance per unit. Stops at the first quantity that passes it, so the running total never
+     * leaves a {@code long}. Shared with {@code RequestObjects}. O(items).
+     */
+    public static void totalItemUnits(List<Long> quantities) {
+        long total = 0;
+        for (long quantity : quantities) {
+            total += quantity;
+            if (total > MAX_ITEM_UNITS) {
+                throw refuse("above_maximum", "/items", "must hold at most " + MAX_ITEM_UNITS + " units in all");
+            }
+        }
     }
 
     /** The RFC 6901 pointer to one member, escaping {@code ~} and {@code /} in its name. */
@@ -207,6 +237,9 @@ public final class RequestRules {
         Object vertices = item.get("hull_vertices");
         if (vertices != null) {
             hullVertexCount(vertices, where + "/hull_vertices");
+        }
+        for (String name : ITEM_TAG_LISTS) {
+            optionalTagList(item, name, where);
         }
         for (String name : ITEM_BOOLEANS) {
             optionalBoolean(item, name, where);
@@ -336,6 +369,7 @@ public final class RequestRules {
         if (tagLimits != null) {
             tagLimits(tagLimits, where + "/tag_limits");
         }
+        optionalTagList(container, "tags", where);
         Object rateTable = container.get("rate_table");
         if (rateTable != null) {
             rateTable(rateTable, where + "/rate_table", currency);
@@ -664,6 +698,68 @@ public final class RequestRules {
         totalMoneyMinor(itemCount, stock);
     }
 
+    /**
+     * The request's billed weight sum, read from fields the rules above admitted. A null objective
+     * is {@code default}, and null units are inches and pounds, as the engine reads them.
+     */
+    private static void totalBilledWeight(Map<?, ?> configuration, List<?> items, List<?> containers, String unit) {
+        if (configuration == null) {
+            return;
+        }
+        Optional<Long> divisor = configuration.get("dimensional_weight_divisor") == null ? Optional.empty()
+                : JsonValue.integer(configuration.get("dimensional_weight_divisor"));
+        if (!BilledWeight.bills((String) configuration.get("objective"), divisor)) {
+            return;
+        }
+        BilledWeight.Terms terms = new BilledWeight.Terms(divisor.get(),
+                unitOrDefault(configuration, "dimensional_weight_length_unit", "in"),
+                unitOrDefault(configuration, "dimensional_weight_weight_unit", "lb"),
+                configuration.get("max_containers") == null ? Optional.empty()
+                        : JsonValue.integer(configuration.get("max_containers")));
+        BigInteger itemCount = BigInteger.ZERO;
+        BigInteger itemWeight = BigInteger.ZERO;
+        for (Object raw : items) {
+            Map<?, ?> item = (Map<?, ?>) raw;
+            BigInteger quantity = BigInteger.valueOf(item.get("quantity") == null ? 1
+                    : JsonValue.integer(item.get("quantity")).orElseThrow());
+            itemCount = itemCount.add(quantity);
+            itemWeight = itemWeight.add(quantity.multiply(BigInteger.valueOf(weightOrZero(item, "weight"))));
+        }
+        List<BilledWeight.Container> stock = new ArrayList<>(containers.size());
+        for (Object raw : containers) {
+            stock.add(billedContainer((Map<?, ?>) raw, unit));
+        }
+        totalBilledWeight(itemCount, itemWeight, terms, stock);
+    }
+
+    /** Refuse a billed weight sum past 2^63 - 1 ticks. Shared with the object path. O(c log c). */
+    static void totalBilledWeight(BigInteger itemCount, BigInteger itemWeight, BilledWeight.Terms terms,
+            List<BilledWeight.Container> stock) {
+        if (BilledWeight.mostBilled(itemCount, itemWeight, terms, stock).compareTo(BilledWeight.CEILING) > 0) {
+            throw refuse("above_maximum", "/containers", "must bill at most " + BilledWeight.CEILING
+                    + " weight ticks in all across the containers the items can open");
+        }
+    }
+
+    private static String unitOrDefault(Map<?, ?> configuration, String name, String fallback) {
+        return configuration.get(name) == null ? fallback : (String) configuration.get(name);
+    }
+
+    private static BilledWeight.Container billedContainer(Map<?, ?> container, String unit) {
+        Object quantity = container.get("quantity");
+        Optional<long[]> outer = container.get("outer_dimensions") == null ? Optional.empty()
+                : Optional.of(sideTicks(container.get("outer_dimensions"), unit));
+        long overhangLength = 0;
+        long overhangWidth = 0;
+        if (container.get("pallet_overhang_limit") instanceof Map<?, ?> limit) {
+            overhangLength = MeasureReading.ticks(limit.get("length"), Kind.LENGTH, unit);
+            overhangWidth = MeasureReading.ticks(limit.get("width"), Kind.LENGTH, unit);
+        }
+        return new BilledWeight.Container(quantity == null ? Optional.empty() : JsonValue.integer(quantity),
+                sideTicks(container.get("inner_dimensions"), unit), outer, overhangLength, overhangWidth,
+                weightOrZero(container, "tare_weight"));
+    }
+
     private static ContainerMoney containerMoney(Map<?, ?> container, String unit) {
         long fee = wholeOrZero(container.get("cost_minor"));
         Object machine = container.get("made_to_measure");
@@ -955,6 +1051,20 @@ public final class RequestRules {
             return object;
         }
         throw refuse("wrong_type", field, "must be an object");
+    }
+
+    /** A list of tags, each a string; an empty tag is a tag like any other. O(size). */
+    private static void optionalTagList(Map<?, ?> owner, String name, String where) {
+        Object tags = owner.get(name);
+        if (tags == null) {
+            return;
+        }
+        List<?> listed = listAt(tags, where + "/" + name);
+        for (int index = 0; index < listed.size(); index++) {
+            if (!(listed.get(index) instanceof String)) {
+                throw refuse("wrong_type", where + "/" + name + "/" + index, "must be a string");
+            }
+        }
     }
 
     private static List<?> listAt(Object value, String field) {

@@ -147,7 +147,7 @@ final class Bound {
 
     private static Stated stated(Object request, Object status, Ordered<ItemSpec> items,
             Ordered<ContainerSpec> containers) {
-        Object name = Json.get(Json.get(request, "configuration", Map.of()), "objective", "default");
+        Object name = Json.field(Json.field(request, "configuration", Map.of()), "objective", "default");
         List<Key> order = name instanceof String text ? ORDERS.get(text) : null;
         if (order == null) {
             return new Stated(null, "objective " + PyFormat.repr(name) + " has no bound");
@@ -168,7 +168,7 @@ final class Bound {
         }
         BigInteger billed = null;
         if (BILLED.contains(name)) {
-            billed = BilledTerm.of((String) name, Json.get(request, "configuration", Map.of()),
+            billed = BilledTerm.of((String) name, Json.field(request, "configuration", Map.of()),
                     containers.values(), inputs.volumes(), inputs.weights(), inputs.shrinks(), bound);
             if (billed == null) {
                 return new Stated(null, "no priceable inventory carries a packing that attains the count bound");

@@ -32,6 +32,15 @@ public final class JsonValue {
         return Optional.of(whole.longValue());
     }
 
+    /**
+     * Whether a number is integral and past plus or minus 2^53 - 1, judged by value as
+     * {@link #integer} judges it (D-6). An infinity or NaN is not integral.
+     */
+    public static boolean beyondExactRange(Object value) {
+        BigInteger whole = wholeNumber(value);
+        return whole != null && whole.abs().compareTo(MAX_EXACT) > 0;
+    }
+
     /** The whole number a JSON number is, of any finite magnitude, or null for anything else. */
     public static BigInteger wholeNumber(Object value) {
         if (value instanceof Long || value instanceof Integer) {

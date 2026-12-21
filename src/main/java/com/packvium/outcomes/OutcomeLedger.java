@@ -37,7 +37,7 @@ public final class OutcomeLedger {
     public OutcomeEvent record(OutcomeEvent event) {
         OutcomeEvent existing = byId.get(event.eventId());
         if (existing != null) {
-            if (!existing.equals(event)) {
+            if (!existing.sameContent(event)) {
                 throw new DuplicateEventMismatchError("event id " + PythonRepr.string(event.eventId())
                         + " was already recorded with different content");
             }

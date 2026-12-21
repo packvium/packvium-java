@@ -14,12 +14,22 @@ import java.util.Map;
  * <p>Integers stay exact ({@link Long}, or {@link BigInteger} past its range); any other number
  * is a {@link BigDecimal}, never a double, so a measure can refuse it instead of rounding it.
  * Objects keep key order, and a repeated key keeps its first position with its last value,
- * as the Python and PHP decoders do. O(n) in the input length.
+ * as the Python and PHP decoders do.
+ *
+ * <p>An integer literal of more than {@value #LONGEST_EXACT_INTEGER} digits, Python's own limit
+ * for {@code int()}, is read as plus or minus {@code 10^4300} rather than converted, which costs
+ * time quadratic in its length. Every request rule judges an integer by value and both
+ * are past every bound, so the answer is the literal's own at any length. A fraction literal
+ * past that length is read as the double it rounds to, for the same reason.
  */
 public final class JsonReader {
     private static final int MAX_DEPTH = 512;
     private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
+    /** The longest integer literal read exactly; the Python, .NET and Go readers share it. */
+    public static final int LONGEST_EXACT_INTEGER = 4300;
+    private static final BigInteger PAST_LONGEST = BigInteger.TEN.pow(LONGEST_EXACT_INTEGER);
+    private static final BigDecimal PAST_LONGEST_FRACTION = new BigDecimal(PAST_LONGEST);
 
     private final String text;
     private int position;
@@ -167,11 +177,32 @@ public final class JsonReader {
         }
         String literal = text.substring(start, position);
         if (!integral) {
-            return new BigDecimal(literal);
+            return fraction(literal);
+        }
+        boolean negative = literal.charAt(0) == '-';
+        if (literal.length() - (negative ? 1 : 0) > LONGEST_EXACT_INTEGER) {
+            return negative ? PAST_LONGEST.negate() : PAST_LONGEST;
         }
         BigInteger value = new BigInteger(literal);
         boolean fitsLong = value.compareTo(LONG_MIN) >= 0 && value.compareTo(LONG_MAX) <= 0;
         return fitsLong ? (Object) value.longValue() : value;
+    }
+
+    /**
+     * A fraction literal as a {@link BigDecimal}. One longer than {@value #LONGEST_EXACT_INTEGER}
+     * characters is read as the double it rounds to, an infinity as plus or minus
+     * {@code 10^4300}, because building the exact decimal costs time quadratic in its length
+     * (F-6) and every rule judges a fraction by that double alone. O(length).
+     */
+    private static BigDecimal fraction(String literal) {
+        if (literal.length() <= LONGEST_EXACT_INTEGER) {
+            return new BigDecimal(literal);
+        }
+        double rounded = Double.parseDouble(literal);
+        if (Double.isInfinite(rounded)) {
+            return rounded > 0 ? PAST_LONGEST_FRACTION : PAST_LONGEST_FRACTION.negate();
+        }
+        return new BigDecimal(rounded);
     }
 
     private void requireDigits() {

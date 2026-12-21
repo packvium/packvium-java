@@ -1,5 +1,6 @@
 package com.packvium.pareto;
 
+import com.packvium.support.JsonValue;
 import com.packvium.support.PythonRepr;
 import com.packvium.support.SortKey;
 import java.util.ArrayList;
@@ -262,16 +263,25 @@ public final class Pareto {
     }
 
     /**
-     * Refuses a {@code NaN} in one candidate's metrics. O(axes).
+     * Refuses a {@code NaN} in one candidate's metrics. Every finite metric is admitted
+     * whatever its magnitude and compared as the double it is. O(axes).
      *
      * @param where names the candidate, because an evaluator producing {@code NaN} is a bug
      *     upstream and a message that does not point at it only moves the search
      */
     static void refuseNan(Map<String, Double> metrics, String where) {
-        for (Map.Entry<String, Double> metric : metrics.entrySet()) {
-            if (metric.getValue() != null && Double.isNaN(metric.getValue())) {
+        // Axes in code-point order, so the axis named is the same however the map was built and in
+        // every engine; a null value is the one non-number a Map<String, Double> can carry.
+        List<String> axes = new ArrayList<>(metrics.keySet());
+        axes.sort(SortKey::compareCodePoints);
+        for (String axis : axes) {
+            Double value = metrics.get(axis);
+            if (value == null) {
+                throw new NonFiniteMetricError(where + ": metric " + PythonRepr.string(axis) + " is not a number");
+            }
+            if (Double.isNaN(value)) {
                 throw new NonFiniteMetricError(
-                        where + ": metric " + PythonRepr.string(metric.getKey()) + " is NaN and cannot be compared");
+                        where + ": metric " + PythonRepr.string(axis) + " is NaN and cannot be compared");
             }
         }
     }

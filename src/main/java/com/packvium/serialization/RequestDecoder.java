@@ -27,6 +27,7 @@ import com.packvium.policy.PolicyRuleSet;
 import com.packvium.support.CanonicalJsonException;
 import com.packvium.support.FixedPlacementShape;
 import com.packvium.support.JsonValue;
+import com.packvium.support.MeasureReading;
 import com.packvium.support.ObjectRefusal;
 import com.packvium.support.RequestRules;
 import com.packvium.unit.Length;
@@ -145,8 +146,8 @@ public final class RequestDecoder {
      */
     private static FixedPlacement fixedPlacement(Fields entry, String unit) {
         Fields position = entry.child("position");
-        Point origin = new Point(coordinate(position, "x", unit), coordinate(position, "y", unit),
-                coordinate(position, "z", unit));
+        Point origin = new Point(fixedCoordinate(position, "x", unit), fixedCoordinate(position, "y", unit),
+                fixedCoordinate(position, "z", unit));
         long instance = entry.has("container_instance")
                 ? JsonValue.integer(entry.raw("container_instance")).orElseThrow()
                 : 1;
@@ -185,7 +186,7 @@ public final class RequestDecoder {
         return PackingConfig.builder(profile)
                 .timeLimitMs(config.integer("time_limit_ms", 1000))
                 .topK(config.integer("alternatives", 3))
-                .seed(config.pythonInteger("seed", 42))
+                .seed(config.integer("seed", 42))
                 .maxContainers(config.optionalInteger("max_containers"))
                 .clearance(Length.parse(config.has("clearance") ? config.raw("clearance") : 0L, unit))
                 .minimumSupportRatio(config.number("minimum_support_ratio", 0))
@@ -354,6 +355,12 @@ public final class RequestDecoder {
         Point corner = new Point(coordinate(origin, "x", unit), coordinate(origin, "y", unit),
                 coordinate(origin, "z", unit));
         return new AxisAlignedBox(corner, dimensions(box.required("dimensions"), unit));
+    }
+
+    /** A fixed position's coordinate, read as {@link FixedPlacementShape} admitted it. */
+    private static long fixedCoordinate(Fields position, String axis, String unit) {
+        Object value = position.raw(axis);
+        return value == null ? 0L : MeasureReading.coordinateTicks(value, unit);
     }
 
     /** A coordinate; an absent or null one is zero. */

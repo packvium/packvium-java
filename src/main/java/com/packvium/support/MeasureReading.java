@@ -86,6 +86,30 @@ public final class MeasureReading {
         return whole != null && whole.abs().compareTo(Kind.LENGTH.ceiling) > 0;
     }
 
+    /**
+     * {@link #verdict} for a fixed placement's coordinate, where a whole JSON number past 2^53 - 1
+     * is too large however the reader stored it.
+     */
+    public static Verdict coordinateVerdict(Object value, String unit) {
+        if (isWholeBeyondExact(value)) {
+            return JsonValue.wholeNumber(value).signum() < 0 ? Verdict.NEGATIVE : Verdict.TOO_LARGE;
+        }
+        return verdict(value, Kind.LENGTH, unit);
+    }
+
+    /**
+     * The ticks of a coordinate {@link #coordinateVerdict} found readable or too large, at most
+     * 2^53. Every container is at most 2^53 - 1 ticks on a side, so admission finds a coordinate
+     * past that outside its container, as the reference does with its exact integers
+     * (docs/ERRORS.md), and no sum of a position and a side overflows.
+     */
+    public static long coordinateTicks(Object value, String unit) {
+        long beyond = CanonicalJson.MAX_EXACT_MAGNITUDE + 1;
+        return coordinateVerdict(value, unit) == Verdict.TOO_LARGE
+                ? beyond
+                : Math.min(ticks(value, Kind.LENGTH, unit), beyond);
+    }
+
     /** The admission ceiling of {@code kind}, in ticks. */
     public static BigInteger ceiling(Kind kind) {
         return kind.ceiling;

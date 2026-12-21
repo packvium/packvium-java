@@ -4,6 +4,23 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0]
+
+Answers every request the way Packvium 1.14.0 does in the other languages, checked against the
+1.14.0 conformance corpus.
+
+Check these before upgrading:
+
+- **Refused before any solve:** a seed outside plus or minus 2^53 − 1, more than 1,000,000
+  units in all, and a billing objective whose boxes could bill past 2^63 − 1 ticks. The
+  upgrade guide says what to send instead.
+- **`lowest_cost` keeps the cheaper of two greedy plans,** so two cheap boxes can replace one
+  dear one.
+- **The result validator reports `policy_rule_broken`** for a result that breaks the request's
+  policy.
+- **Fixed:** `ResultValidator.validate(Object, Object)` reads `Integer`, `Short`, `Byte`,
+  `Double` and `Float`, and a stock past a 64-bit total is capped instead of packing nothing.
+
 ## [1.13.0]
 
 Corresponds to Packvium 1.13.0, and from this release on the Java port ships with the other

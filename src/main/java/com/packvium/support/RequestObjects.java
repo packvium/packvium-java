@@ -3,6 +3,7 @@ package com.packvium.support;
 import com.packvium.config.EffortBudget;
 import com.packvium.config.PackingConfig;
 import com.packvium.domain.Container;
+import com.packvium.domain.Dimensions;
 import com.packvium.domain.FixedPlacement;
 import com.packvium.domain.FlatBag;
 import com.packvium.domain.Item;
@@ -63,12 +64,44 @@ public final class RequestObjects {
         RequestRules.totalMoneyMinor(
                 items.stream().map(item -> BigInteger.valueOf(item.quantity())).reduce(BigInteger.ZERO, BigInteger::add),
                 containers.stream().map(RequestObjects::containerMoney).toList());
+        RequestRules.totalItemUnits(items.stream().map(Item::quantity).toList());
+        totalBilledWeight(items, containers, config);
         Set<String> hullTypes = items.stream().filter(item -> item.shapeType() == ShapeType.CONVEX_HULL)
                 .map(Item::id).collect(Collectors.toUnmodifiableSet());
         for (int index = 0; index < fixedPlacements.size(); index++) {
             fixedPlacement(fixedPlacements.get(index), "fixed_placements[" + index + "]", "/fixed_placements/" + index,
                     hullTypes);
         }
+    }
+
+    private static void totalBilledWeight(List<Item> items, List<Container> containers, PackingConfig config) {
+        if (!BilledWeight.bills(config.objective(), config.dimensionalWeightDivisor())) {
+            return;
+        }
+        BilledWeight.Terms terms = new BilledWeight.Terms(config.dimensionalWeightDivisor().get(),
+                config.dimensionalWeightLengthUnit(), config.dimensionalWeightWeightUnit(), config.maxContainers());
+        BigInteger itemCount = BigInteger.ZERO;
+        BigInteger itemWeight = BigInteger.ZERO;
+        for (Item item : items) {
+            BigInteger quantity = BigInteger.valueOf(item.quantity());
+            itemCount = itemCount.add(quantity);
+            itemWeight = itemWeight.add(quantity.multiply(BigInteger.valueOf(item.weight().ticks())));
+        }
+        RequestRules.totalBilledWeight(itemCount, itemWeight, terms,
+                containers.stream().map(RequestObjects::billedContainer).toList());
+    }
+
+    private static BilledWeight.Container billedContainer(Container container) {
+        long[] inner = ticksOf(container.innerDimensions());
+        Optional<long[]> outer = container.outerDimensions().map(RequestObjects::ticksOf);
+        long overhangLength = container.palletOverhangLimit().map(limit -> limit.length().ticks()).orElse(0L);
+        long overhangWidth = container.palletOverhangLimit().map(limit -> limit.width().ticks()).orElse(0L);
+        return new BilledWeight.Container(container.quantity(), inner, outer, overhangLength, overhangWidth,
+                container.tareWeight().ticks());
+    }
+
+    private static long[] ticksOf(Dimensions box) {
+        return new long[] {box.length().ticks(), box.width().ticks(), box.height().ticks()};
     }
 
     private static ContainerMoney containerMoney(Container container) {
@@ -116,6 +149,7 @@ public final class RequestObjects {
         integers.put("container_plan_beam_width", Optional.of(config.containerPlanBeamWidth()));
         integers.put("container_plan_node_limit", Optional.of(config.containerPlanNodeLimit()));
         integers.put("dimensional_weight_divisor", config.dimensionalWeightDivisor());
+        integers.put("seed", Optional.of(config.seed()));
         for (Map.Entry<String, Long> rule : RequestRules.CONFIGURATION_INTEGERS) {
             optionalInteger(integers.get(rule.getKey()), where + "/" + rule.getKey(), rule.getValue());
         }

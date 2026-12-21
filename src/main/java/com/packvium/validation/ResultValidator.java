@@ -38,26 +38,34 @@ public final class ResultValidator {
      * @throws MalformedResult when either text is not a JSON object, or the result breaks the contract
      */
     public static List<ResultIssue> validate(String requestJson, String resultJson) {
-        return validate(parse(requestJson), parse(resultJson));
+        return validateDecoded(parse(requestJson), parse(resultJson));
     }
 
     /**
      * Validates two decoded JSON documents, each as {@link JsonReader#parse} returns it, or the same
-     * tree of maps, lists, strings, numbers, booleans and nulls.
+     * tree of maps, lists, strings, numbers, booleans and nulls. A number of another Java type is
+     * read first as {@code JsonReader} would have read its text: an {@code Integer} as a whole
+     * number, a {@code Double} as the fraction its shortest spelling reads as.
      *
      * @throws MalformedResult when the result breaks the contract
+     * @throws IllegalArgumentException when a document holds a non-finite number, a non-string key,
+     *     or a value that is not JSON
      */
     public static List<ResultIssue> validate(Object request, Object result) {
+        return validateDecoded(Json.decodedTree(request), Json.decodedTree(result));
+    }
+
+    private static List<ResultIssue> validateDecoded(Object request, Object result) {
         for (String key : REQUIRED_KEYS) {
             if (!Json.has(result, key)) {
                 throw MalformedResult.contract("result is missing " + PyFormat.string(key));
             }
         }
         String unit = Units.lengthUnit(request);
-        Object configuration = Json.get(request, "configuration", Map.of());
+        Object configuration = Json.field(request, "configuration", Map.of());
         boolean coordinatesRequired = Json.flag(configuration, "require_placement_coordinates", true, "configuration");
-        BigInteger clearance = Units.toTicks(Json.get(configuration, "clearance", 0L), unit, Units.LENGTH);
-        Ratio globalSupport = Units.ratioOf(Json.get(configuration, "minimum_support_ratio", 0L));
+        BigInteger clearance = Units.toTicks(Json.field(configuration, "clearance", 0L), unit, Units.LENGTH);
+        Ratio globalSupport = Units.ratioOf(Json.field(configuration, "minimum_support_ratio", 0L));
         Ordered<ItemSpec> items = Spec.items(request, unit);
         Ordered<ContainerSpec> containers = Spec.containers(request, unit);
 
@@ -68,7 +76,7 @@ public final class ResultValidator {
         Facts.checkAlgorithmMetrics(validated, issues);
         Facts.checkEffortBudget(request, validated, issues);
         Facts.checkResultFacts(validated, issues);
-        Context context = new Context(items, containers, clearance, Accounting.containerTagRules(request));
+        Context context = new Context(items, containers, clearance, PolicyRules.resolve(request));
         Accounting.checkAccounting(validated, context, issues);
         checkInfeasibleProof(validated, issues);
         Ordered<ContainerSpec> fabricated = checkContainers(validated, result, context, globalSupport, issues);
@@ -141,6 +149,7 @@ public final class ResultValidator {
                 fabricated.set(Json.at(packed, "id"), spec);
             }
             ContainerCheck.check(packed, spec, context.items(), context.clearance(), globalSupport, issues);
+            PolicyCheck.check(packed, spec, context.items(), context.rules(), issues);
             ContainerCheck.checkAchievedExtent(packed, spec, context.clearance(), issues);
         }
         return fabricated;

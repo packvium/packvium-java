@@ -14,7 +14,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.13.0.jar examples/StackingGroups.java
+ *     java -cp target/packvium-1.14.0.jar examples/StackingGroups.java
  * </pre>
  *
  * <p>A warehouse rule often reads "glass carries only glass or cartons, never drums". The older

@@ -54,6 +54,16 @@ class FixedPlacementTest {
         return String.format(BOX, quantity, "200", "");
     }
 
+    /** F-11: null in an optional field is its default (docs/ERRORS.md), here instance 1 and the origin. */
+    @ParameterizedTest
+    @CsvSource({"\"container_instance\":null", "\"position\":null", "\"container_instance\":null,\"position\":null"})
+    void aNullInstanceOrPositionIsTheDefault(String nulls) {
+        String stated = "{\"item_type\":\"cube\",\"container_type\":\"box\",\"orientation\":\"LWH\"";
+        List<String> absent = fixedRows(pack(request(cube(5), box(3), stated + "}", "")));
+        assertEquals(List.of("box#1 cube#1 0 0 0"), absent);
+        assertEquals(absent, fixedRows(pack(request(cube(5), box(3), stated + "," + nulls + "}", ""))));
+    }
+
     private static String fixed(String x, String z, int instance) {
         return "{\"item_type\":\"cube\",\"container_type\":\"box\",\"container_instance\":" + instance
                 + ",\"position\":{\"x\":\"" + x + "\",\"y\":\"0\",\"z\":\"" + z + "\"},\"orientation\":\"LWH\"}";

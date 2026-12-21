@@ -126,7 +126,11 @@ class RequestErrorsTest {
                         "/items/0/dimensions/width", "must be a measure"),
                 Arguments.of(container("access_directions", Arrays.asList("+x", null)), "not_allowed",
                         "/containers/0/access_directions/1",
-                        "must be one of [\"+x\",\"-x\",\"+y\",\"-y\",\"+z\",\"-z\"]"));
+                        "must be one of [\"+x\",\"-x\",\"+y\",\"-y\",\"+z\",\"-z\"]"),
+                // F-2: a tag is a string, refused at its entry rather than by the model.
+                Arguments.of(item("tags", List.of(List.of())), "wrong_type", "/items/0/tags/0", "must be a string"),
+                Arguments.of(item("tags", List.of(Map.of("k", 1L))), "wrong_type", "/items/0/tags/0",
+                        "must be a string"));
     }
 
     /** Refusals the model raises after the rules, spelt as the reference spells them. */
@@ -139,8 +143,6 @@ class RequestErrorsTest {
                 Arguments.of(container("obstacles", List.of(noId)), "'id'"),
                 Arguments.of(container("rate_table", Map.of("prices_minor", List.of(500L))), "'weight_brackets_g'"),
                 Arguments.of(container("rate_table", Map.of("weight_brackets_g", List.of(1000L))), "'prices_minor'"),
-                Arguments.of(item("tags", List.of(List.of())), "unhashable type: 'list'"),
-                Arguments.of(item("tags", List.of(Map.of("k", 1L))), "unhashable type: 'dict'"),
                 Arguments.of(item("id", ""), "item id is required"),
                 // The reference names the model's field, not the request's.
                 Arguments.of(item("compression_ratio", new BigDecimal("0.5")),
@@ -148,14 +150,7 @@ class RequestErrorsTest {
                 Arguments.of(item("compression_ratio", new BigDecimal("0.5"))
                         .andThen(item("shape_type", "rigid_cuboid")),
                         "compression_ratio_ppm is not part of a rigid_cuboid item"),
-                Arguments.of(container("id", ""), "container id is required"),
-                // The seed is read with int() and the solver list with tuple().
-                Arguments.of(configuration("seed", "x"), "invalid literal for int() with base 10: 'x'"),
-                Arguments.of(configuration("seed", " 1 cm"), "invalid literal for int() with base 10: ' 1 cm'"),
-                Arguments.of(configuration("seed", List.of(1L)),
-                        "int() argument must be a string, a bytes-like object or a real number, not 'list'"),
-                Arguments.of(configuration("seed", Map.of("value", "1")),
-                        "int() argument must be a string, a bytes-like object or a real number, not 'dict'"));
+                Arguments.of(container("id", ""), "container id is required"));
     }
 
     /** What the model alone used to refuse, the rules now refuse at its field. */
@@ -187,11 +182,12 @@ class RequestErrorsTest {
         assertTrue(RequestPacker.pack(data).containsKey("status"));
     }
 
-    /** What {@code int()} accepts is answered, as the reference answers it. */
-    static Stream<Consumer<Map<String, Object>>> coercedConfiguration() {
-        return Stream.of(configuration("seed", true), configuration("seed", false),
-                configuration("seed", new BigDecimal("1.5")), configuration("seed", " -1 "),
-                configuration("seed", "1_000"), configuration("solvers", List.of()));
+    /**
+     * A seed is an exact integer (D-5): what Python's {@code int()} used to read, a boolean,
+     * a fraction or text, is refused at its pointer like any other configuration integer.
+     */
+    static Stream<Object> notSeeds() {
+        return Stream.of(true, false, new BigDecimal("1.5"), " -1 ", "1_000", "x", List.of(1L), Map.of("value", "1"));
     }
 
     /** The solver list is a closed vocabulary: anything but a list of its names is refused at its pointer. */
@@ -249,10 +245,17 @@ class RequestErrorsTest {
     }
 
     @ParameterizedTest
-    @MethodSource("coercedConfiguration")
-    void aSeedOrSolverListPythonCoercesIsAnswered(Consumer<Map<String, Object>> edit) {
+    @MethodSource("notSeeds")
+    void aSeedThatIsNotAnIntegerIsRefusedAtItsPointer(Object seed) {
+        InvalidRequestException error = refusal(configuration("seed", seed));
+        assertEquals(List.of("wrong_type", "/configuration/seed", "must be an integer"),
+                List.of(error.reason(), error.field(), error.detail()));
+    }
+
+    @Test
+    void anEmptySolverListIsAnswered() {
         Map<String, Object> data = request();
-        edit.accept(data);
+        configuration("solvers", List.of()).accept(data);
         assertTrue(RequestPacker.pack(data).containsKey("status"));
     }
 

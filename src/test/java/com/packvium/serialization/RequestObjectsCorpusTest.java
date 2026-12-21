@@ -53,11 +53,17 @@ class RequestObjectsCorpusTest {
     private static final String ENUM = "the object holds an enum constant, which cannot hold a stranger";
     private static final String UNITS = "the request's length unit is an argument of each measure, not an object";
     private static final String BOOLEAN = "a Java boolean holds only true or false";
+    private static final String SEED = "a PackingConfig holds the seed as a long, which cannot hold it; the decoder "
+            + "that builds it refuses it first";
     private static final String NOT_HELD = "a Length or Weight holds a long, which cannot hold this many ticks";
+    private static final String LONG_QUANTITY = "an Item holds its quantity as a long, which cannot hold it; the "
+            + "decoder that builds it refuses it first";
     private static final String EXACT_LONG = "JavaScript has already rounded a JSON number past 2^53 - 1, so the JSON "
             + "path asks for a string; an object holds the exact long, a valid weight";
     private static final String NOT_A_BOX = "an obstacle's origin, or its list of more boxes, that is not one has no "
             + "object form";
+    private static final String TAG_SET = "an Item or a Container holds its tag lists as sets of strings, built from "
+            + "a list before any rule of the request is applied";
     private static final String TEXT = "the object holds a String, which cannot hold a number or a list";
     private static final String GEOMETRY_FIRST = "the constructor measures the box against its container or its own "
             + "height before Packer.pack reads the ceiling";
@@ -69,7 +75,7 @@ class RequestObjectsCorpusTest {
     private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 150;
+    private static final int SKIPPED = 195;
 
     private static Map<String, String> differentOnPurpose() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -127,11 +133,39 @@ class RequestObjectsCorpusTest {
                 + "cannot be told apart from one that does not");
         cases.put("item-hull-vertices-not-list", "an Item holds its hull vertices as a list of points; a number is "
                 + "not one");
+        // F-2: an Item and a Container hold their tag lists as sets of strings.
+        for (String name : List.of("item-tags-not-list", "item-incompatible-tags-not-list",
+                "item-eligible-container-tags-not-list", "container-tags-not-list", "item-tag-lists-before-booleans",
+                "item-hull-vertices-before-tag-lists", "container-tag-limits-before-tags")) {
+            cases.put(name, TAG_SET);
+        }
+        cases.put("item-incompatible-tags-entry-null", "a set of tags cannot hold null");
+        // F-10: a list field written as an object keyed "0", "1", ...; the objects hold lists.
+        for (String name : List.of("item-allowed-rotations-index-keyed-object", "item-tags-index-keyed-object", "container-access-directions-index-keyed-object", "items-index-keyed-object")) {
+            cases.put(name, "a Map where a list belongs; the objects are built from lists, not maps");
+        }
+        // F-1: a Point holds a long of ticks, which cannot hold these coordinates.
+        for (String name : List.of("fixed-position-whole-number-past-2^53", "fixed-position-whole-number-past-2^63",
+                "fixed-position-1e300", "fixed-placement-id-beside-a-whole-number-past-2^53")) {
+            cases.put(name, NOT_HELD);
+        }
+        cases.put("fixed-position-negative-past-2^53", NEGATIVE_POSITION);
         for (String name : List.of("item-id-number", "item-quantity-text", "item-accepts-stacking-groups-not-list",
                 "container-access-directions-not-list", "effort-limit-text", "item-stacking-group-number",
-                "item-accepts-stacking-groups-entry-number")) {
+                "item-accepts-stacking-groups-entry-number", "item-tags-entry-number",
+                "item-eligible-container-tags-entry-number", "container-tags-entry-number")) {
             cases.put(name, COERCED);
         }
+        for (String spelling : List.of("2^63+1", "2^64+1", "1e300", "-1e300", "7.5", "\"7\"", "true",
+                "0.5", "1e-1", "[]", "{}", "[7]", "{\"value\":7}", "\"\"", "false", "-(2^63+1)", "-1e22",
+                "1e16", "123456789012345678901234567890")) {
+            cases.put("configuration.seed=" + spelling, SEED);
+        }
+        for (String spelling : List.of("2^64+1", "-(2^64+1)", "10^308", "-10^308")) {
+            cases.put("item.quantity=" + spelling, LONG_QUANTITY);
+        }
+        cases.put("item.dimensions.length=2^64+1", NOT_HELD);
+        cases.put("item.dimensions.length=10^308", NOT_HELD);
         cases.put("container-pallet-overhang-limit-not-object", "a limit that is not an object is not an OverhangLimit");
         cases.put("container-pallet-overhang-limit-length-missing", "OverhangLimit requires a length");
         cases.put("container-pallet-overhang-limit-width-missing", "OverhangLimit requires a width");

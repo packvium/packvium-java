@@ -147,7 +147,8 @@ public final class SolverOrchestrator {
                 start = staged.get();
             }
             SearchStats stats = new SearchStats();
-            Deadline slice = startBudget(deadline, effortBudget, stats, shareTotal, weight);
+            Deadline slice = startBudget(deadline, effortBudget, stats, shareTotal,
+                    runsUnsliced(start) ? shareTotal : weight);
             PackingConfig startConfig = startConfig(start.orderName(), config);
             ContainerPlanner.Outcome outcome = acrossContainers(start.solver(), start.order(), containers, startConfig,
                     stats, slice, preloaded);
@@ -208,6 +209,15 @@ public final class SolverOrchestrator {
         base.order().stream().filter(item -> !item.item().id().equals(itemType)).forEach(order::add);
         base.order().stream().filter(item -> item.item().id().equals(itemType)).forEach(order::add);
         return Optional.of(new Start(base.solver(), base.orderName() + ":late_" + itemType, order));
+    }
+
+    /**
+     * Whether a start runs on all the time left rather than its share of it. The block
+     * solver's lattice is cheap in counted work and is often the whole answer, so the starts after
+     * it share what it leaves. Under an effort budget every start already gets all that is left. O(1).
+     */
+    static boolean runsUnsliced(Start start) {
+        return start.solver().name().equals("homogeneous_blocks");
     }
 
     /**

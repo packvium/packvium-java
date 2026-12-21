@@ -154,13 +154,14 @@ public final class FixedPlacementShape {
         }
         requireOrientation(entry.get("orientation"), hullTypes.contains(entry.get("item_type")), where,
                 field + "/orientation");
-        long instance = entry.containsKey("container_instance")
+        // A null instance or position is the default, as for every optional field (docs/ERRORS.md).
+        long instance = entry.get("container_instance") != null
                 ? JsonValue.integer(entry.get("container_instance")).orElse(0L)
                 : 1;
         if (instance < 1) {
             throw malformed(where + ".container_instance counts from 1", field + "/container_instance");
         }
-        Object position = entry.containsKey("position") ? entry.get("position") : Map.of();
+        Object position = entry.get("position") != null ? entry.get("position") : Map.of();
         Map<?, ?> point = requirePoint(position, where + ".position", field + "/position",
                 FixedPlacementShape::malformed);
         for (String axis : AXES) {
@@ -176,22 +177,21 @@ public final class FixedPlacementShape {
 
     /**
      * A coordinate is read in the request's length unit here, so a negative or unreadable one is
-     * refused as a malformed placement rather than surfacing later as a bare parse error.
+     * refused as a malformed placement rather than surfacing later as a bare parse error. One too
+     * large for a long is a measure, and admission finds it outside every container.
      */
     private static void requireCoordinate(Object value, String where, String field, String unit) {
-        MeasureReading.Verdict verdict = MeasureReading.verdict(value, MeasureReading.Kind.LENGTH, unit);
+        MeasureReading.Verdict verdict = MeasureReading.coordinateVerdict(value, unit);
         if (verdict == MeasureReading.Verdict.NEGATIVE) {
             throw malformed(where + " cannot be negative", field);
         }
-        // A coordinate past a long has no position this engine can hold; the reference reads it
-        // and refuses the placement later, as outside its container.
-        if (verdict == MeasureReading.Verdict.UNREADABLE || verdict == MeasureReading.Verdict.TOO_LARGE) {
+        if (verdict == MeasureReading.Verdict.UNREADABLE) {
             throw malformed(where + " is a measure", field);
         }
     }
 
     private static long coordinate(Map<?, ?> point, String axis, String unit) {
-        return point.containsKey(axis) ? MeasureReading.ticks(point.get(axis), MeasureReading.Kind.LENGTH, unit) : 0;
+        return point.containsKey(axis) ? MeasureReading.coordinateTicks(point.get(axis), unit) : 0;
     }
 
     private static FixedPlacementException malformed(String detail, String field) {
