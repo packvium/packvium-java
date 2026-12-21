@@ -128,6 +128,36 @@ class ParetoTest {
             assertMessage("right candidate.*cost", right);
         }
 
+        /**: the axis named is the first bad one in code-point order, however the map was built. */
+        @Test
+        void theRefusalNamesTheFirstBadAxisInCodePointOrder() {
+            Map<String, Double> bad = new LinkedHashMap<>();
+            bad.put("b", Double.NaN);
+            bad.put("\uD83D\uDE00", Double.NaN);
+            bad.put("\uFF5E", Double.NaN);
+            bad.put("10", Double.NaN);
+            Map<String, Double> good = new LinkedHashMap<>();
+            bad.keySet().forEach(axis -> good.put(axis, 1.0));
+            NonFiniteMetricError refusal = assertThrows(NonFiniteMetricError.class,
+                    () -> Pareto.dominates(bad, good, directions("b", true)));
+            assertEquals("left candidate: metric '10' is NaN and cannot be compared", refusal.getMessage());
+            bad.remove("10");
+            bad.remove("b");
+            NonFiniteMetricError beyondUtf16 = assertThrows(NonFiniteMetricError.class,
+                    () -> Pareto.dominates(bad, good, directions("\uFF5E", true)));
+            assertMessage("left candidate: metric '\uFF5E' is NaN", beyondUtf16);
+        }
+
+        /**: null is the one non-number a {@code Map<String, Double>} can carry. */
+        @Test
+        void aNullMetricIsRefusedAsNotANumber() {
+            Map<String, Double> left = new LinkedHashMap<>();
+            left.put("cost", null);
+            NonFiniteMetricError refusal = assertThrows(NonFiniteMetricError.class,
+                    () -> Pareto.dominates(left, metrics("cost", 1.0), directions("cost", false)));
+            assertEquals("left candidate: metric 'cost' is not a number", refusal.getMessage());
+        }
+
         /** Allowed on purpose: "unpriceable" as an infinite cost gets the answer the caller means. */
         @Test
         void infinitiesCompareAsTheEndsOfTheNumberLine() {
@@ -243,6 +273,32 @@ class ParetoTest {
         @Test
         void noWinnerAlongsideAFrontierOfTwoIsWellFormed() {
             assertEquals(Optional.empty(), new ProfileReport("fast", List.of("php", "python"), List.of()).winner());
+        }
+    }
+
+    /**
+     * Every finite metric is admitted as given, the owner's decision of 2026-12-19. This
+     * replaces {@code aMetricOutsideTheExactRangeIsRefused}, which pinned the refusal.
+     */
+    @Test
+    void everyFiniteMetricIsAdmittedAsGiven() {
+        for (double value : new double[] {9007199254740992.0, -9007199254740992.0, 1e300, 3628738960000000000.0,
+            9007199254740991.0, -9007199254740991.0, 0.5, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            assertEquals(value, new CandidateResult("p", "e", Map.of("cost", value)).metrics().get("cost"));
+        }
+    }
+
+    @Test
+    void valuesPastTheRangeAreOrderedByExactValue() {
+        double[][] pairs = {{9007199254740991.0, 9007199254740992.0}, {9007199254740992.0, 9007199254740994.0},
+            {-9007199254740994.0, -9007199254740992.0}, {3628738960000000000.0, 3628738960000000512.0},
+            {9007199254740991.0, 3628738960000000000.0}, {1e300, Double.POSITIVE_INFINITY},
+            {Double.NEGATIVE_INFINITY, -1e300}};
+        Map<String, Boolean> lowerIsBetter = Map.of("cost", false);
+        for (double[] pair : pairs) {
+            assertTrue(Pareto.dominates(Map.of("cost", pair[0]), Map.of("cost", pair[1]), lowerIsBetter));
+            assertFalse(Pareto.dominates(Map.of("cost", pair[1]), Map.of("cost", pair[0]), lowerIsBetter));
+            assertFalse(Pareto.dominates(Map.of("cost", pair[1]), Map.of("cost", pair[1]), lowerIsBetter));
         }
     }
 }

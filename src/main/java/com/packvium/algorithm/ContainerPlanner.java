@@ -54,9 +54,28 @@ final class ContainerPlanner {
                 container.innerDimensions().volume(), container.id()));
     }
 
+    /**
+     * The containers a plan may open: {@code max_containers}, or else every type's quantity summed.
+     *
+     * <p>The sum saturates at {@link Long#MAX_VALUE} instead of wrapping: 1,025 types at
+     * the admitted ceiling of 2^53 - 1 pass 2^63 - 1, and a wrapped budget opened no container.
+     * Saturating keeps the answer exact, because no plan opens anywhere near 2^63 - 1 containers.
+     * O(c) for c container types.
+     */
     static long maximumContainers(List<Container> containers, List<ItemInstance> items, PackingConfig config) {
-        return config.maxContainers().orElseGet(() -> containers.stream()
-                .mapToLong(container -> container.quantity().orElse((long) items.size())).sum());
+        if (config.maxContainers().isPresent()) {
+            return config.maxContainers().get();
+        }
+        long total = 0;
+        for (Container container : containers) {
+            total = saturatingAdd(total, container.quantity().orElse((long) items.size()));
+        }
+        return total;
+    }
+
+    /** {@code a + b} for non-negative operands, held at {@link Long#MAX_VALUE} past it. */
+    static long saturatingAdd(long a, long b) {
+        return b > Long.MAX_VALUE - a ? Long.MAX_VALUE : a + b;
     }
 
     /**
@@ -111,9 +130,60 @@ final class ContainerPlanner {
     record Opened(Plan plan, boolean reached) {
     }
 
-    /** Greedy rounds: each round packs every container type and commits the best one. O(rounds * c * S). */
+    /**
+     * The greedy container plan; under {@code lowest_cost}, the cheaper of two.
+     *
+     * <p>Opening the container that seats the most pieces is right when one box holds the order,
+     * and opening the one whose projected cost is least is right when several cheap boxes hold
+     * it: on 73 conformance requests each lost to the other somewhere. Both plans are built and
+     * the objective's own score keeps the better, the first on a tie, so no answer costs more
+     * than before. Twice the container-planning work, for this objective only: O(rounds * c * S)
+     * as before, with a constant of two, plus O(p) to score each plan.
+     */
     Outcome greedy(SingleContainerSolver solver, List<ItemInstance> items, List<Container> containers,
             PackingConfig config, SearchStats stats, Deadline deadline, Opened opened) {
+        Outcome plan = greedyPlan(solver, items, containers, config, stats, deadline, opened, false);
+        if (!config.objective().equals("lowest_cost") || !(selector instanceof DefaultContainerSelector)) {
+            return plan;
+        }
+        if (plan.reached() || deadline.expired() || !projectedCostCanBeat(plan.packed(), containers)) {
+            return plan;
+        }
+        Outcome projected = greedyPlan(solver, items, containers, config, stats, deadline, opened, true);
+        if (projected.reached()) {
+            return plan;
+        }
+        ObjectiveScore first = planScore(plan.packed(), instances(plan.unpacked()), config);
+        ObjectiveScore second = planScore(projected.packed(), instances(projected.unpacked()), config);
+        return second.compareTo(first) < 0 ? projected : plan;
+    }
+
+    private static List<ItemInstance> instances(List<UnpackedItem> unpacked) {
+        return unpacked.stream().map(UnpackedItem::instance).toList();
+    }
+
+    /**
+     * Whether the projected-cost greedy plan could cost less than {@code packed}.
+     *
+     * <p>Not when every type costs the same: the projected cost then orders trials as the pieces
+     * they seat do, so the plan would be the same. Not when {@code packed} already costs no more
+     * than the cheapest type, since any plan opens at least one container. O(c + p).
+     */
+    static boolean projectedCostCanBeat(List<PackedContainer> packed, List<Container> containers) {
+        long cheapest = containers.stream().mapToLong(Container::costMinor).min().orElse(0);
+        long dearest = containers.stream().mapToLong(Container::costMinor).max().orElse(0);
+        // A made-to-measure box is priced as fabricated, so its trials differ in cost.
+        if (cheapest == dearest && containers.stream().noneMatch(container -> container.madeToMeasure().isPresent())) {
+            return false;
+        }
+        BigInteger opened = packed.stream().map(box -> BigInteger.valueOf(box.container().costMinor()))
+                .reduce(BigInteger.ZERO, BigInteger::add);
+        return opened.compareTo(BigInteger.valueOf(cheapest)) > 0;
+    }
+
+    /** One greedy plan: each round packs every container type and commits the best one. O(rounds * c * S). */
+    private Outcome greedyPlan(SingleContainerSolver solver, List<ItemInstance> items, List<Container> containers,
+            PackingConfig config, SearchStats stats, Deadline deadline, Opened opened, boolean projectedCost) {
         List<ItemInstance> remaining = opened.plan().remaining();
         List<PackedContainer> packed = new ArrayList<>(opened.plan().packed());
         boolean reached = opened.reached();
@@ -151,7 +221,7 @@ final class ContainerPlanner {
                     }
                     continue;
                 }
-                trials.add(new Trial(roundScore(one, remaining.size(), config), one));
+                trials.add(new Trial(roundScore(one, remaining.size(), config, projectedCost), one));
                 if (reached) {
                     break;
                 }
@@ -186,11 +256,22 @@ final class ContainerPlanner {
      * made-to-measure trial carries its fabricated box, so the key prices the box that ships,
      * never the machine maximum the loop declared.
      */
-    private SortKey roundScore(SingleContainerSolution one, int remainingCount, PackingConfig config) {
+    private SortKey roundScore(SingleContainerSolution one, int remainingCount, PackingConfig config,
+            boolean projectedCost) {
         Container container = one.state().container;
         boolean billed = config.objective().equals("shipping_cost")
                 || config.objective().equals(LandedCostSolutionScorer.OBJECTIVE_NAME);
         if (!billed || config.dimensionalWeightDivisor().isEmpty()) {
+            if (projectedCost) {
+                // The round keeps the trial whose container, opened as often as the round's
+                // items would need, costs least, not the one that seated the most pieces. The product
+                // can pass 64 bits (2^53 - 1 times a million items), so it is held exact. O(1).
+                long placed = one.state().placementCount();
+                long containersNeeded = (remainingCount + Math.max(placed, 1) - 1) / Math.max(placed, 1);
+                return SortKey.of(BigInteger.valueOf(container.costMinor()).multiply(BigInteger.valueOf(containersNeeded)),
+                        -placed, container.costMinor(),
+                        container.innerDimensions().volume().subtract(one.state().usedVolume), container.id());
+            }
             if (config.objective().equals("maximum_volume") && selector instanceof DefaultContainerSelector) {
                 // The round keeps the trial that loaded the most volume, not the one that seated
                 // the most pieces. A caller's own selector is left alone.
@@ -275,7 +356,7 @@ final class ContainerPlanner {
                 if (one.state().placementCount() == items.size()) {
                     return new Solved(fabricated, solves);
                 }
-                SortKey key = roundScore(fabricated, items.size(), config);
+                SortKey key = roundScore(fabricated, items.size(), config, false);
                 if (best == null || key.compareTo(bestKey) < 0) {
                     best = fabricated;
                     bestKey = key;
@@ -471,9 +552,14 @@ final class ContainerPlanner {
     }
 
     private static ObjectiveScore planScore(Plan plan, List<ItemInstance> remaining, PackingConfig config) {
+        return planScore(plan.packed(), remaining, config);
+    }
+
+    private static ObjectiveScore planScore(List<PackedContainer> packed, List<ItemInstance> remaining,
+            PackingConfig config) {
         List<UnpackedItem> unpacked = remaining.stream()
                 .map(item -> new UnpackedItem(item, "search_exhausted", List.of())).toList();
-        RawSolution raw = new RawSolution("container_plan", plan.packed(), unpacked, new SearchStats(), false, false,
+        RawSolution raw = new RawSolution("container_plan", packed, unpacked, new SearchStats(), false, false,
                 false);
         return ObjectiveRegistry.resolve(config.objective(), config).score(raw);
     }

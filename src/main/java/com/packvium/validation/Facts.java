@@ -53,7 +53,7 @@ final class Facts {
         if (!(effortLimited instanceof Boolean limited)) {
             throw MalformedResult.contract("algorithm.effort_limit_reached must be a boolean");
         }
-        Object budget = Json.get(Json.get(request, "configuration", Map.of()), "effort_budget");
+        Object budget = Json.get(Json.field(request, "configuration", Map.of()), "effort_budget");
         if (budget == null) {
             if (limited) {
                 issues.add(new ResultIssue("effort_budget_mismatch",

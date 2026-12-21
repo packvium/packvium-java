@@ -104,8 +104,8 @@ final class BilledTerm {
             BigInteger floor = floors.get(index);
             Object table = Json.truthy(spec.rateTable()) ? spec.rateTable()
                     : Map.of("weight_brackets_g", List.of(), "prices_minor", List.of());
-            BigInteger minimum = Json.pyInt(Json.get(table, "minimum_charge_minor", 0L), "minimum_charge_minor");
-            BigInteger permille = Json.pyInt(Json.get(table, "fuel_surcharge_permille", 0L), "fuel_surcharge_permille");
+            BigInteger minimum = Json.pyInt(Json.field(table, "minimum_charge_minor", 0L), "minimum_charge_minor");
+            BigInteger permille = Json.pyInt(Json.field(table, "fuel_surcharge_permille", 0L), "fuel_surcharge_permille");
             List<?> brackets = Json.items(Json.at(table, "weight_brackets_g"), "weight_brackets_g");
             List<?> prices = Json.items(Json.at(table, "prices_minor"), "prices_minor");
             BigInteger least = null;

@@ -34,17 +34,20 @@ public final class RevisionOutcomes {
     private RevisionOutcomes() {
     }
 
-    /** The ledger events one revision's exceptions become. The root records none. O(E + D). */
+    /**
+     * The ledger events one revision's exceptions become. The root records none. The revision
+     * passes the reader's guard before any event is derived, so a document the reader refuses is
+     * refused here with its code, and each id spells the admitted integer sequence.
+     * O(E + D).
+     */
     public static List<OutcomeEvent> events(Object revision, String decisionId, long recordedAt) {
-        if (!(revision instanceof Map<?, ?> document) || !PlanRevision.FORMAT.equals(document.get("format"))) {
-            throw new PlanRevisionException("invalid_revision", "not a " + PlanRevision.FORMAT + " document");
-        }
-        String digest = PlanRevision.digest(document);
+        List<PlanRevision.AdmittedEvent> admitted = PlanRevision.admittedEvents(revision);
+        String digest = PlanRevision.digest(revision);
         List<OutcomeEvent> events = new ArrayList<>();
-        for (Object entry : (List<?>) document.get("events")) {
-            Map<?, ?> event = (Map<?, ?>) entry;
+        for (PlanRevision.AdmittedEvent entry : admitted) {
+            Map<?, ?> event = entry.event();
             String type = (String) event.get("type");
-            events.add(new OutcomeEvent(decisionId + "@" + digest + "#" + event.get("sequence"), decisionId,
+            events.add(new OutcomeEvent(decisionId + "@" + digest + "#" + entry.sequence(), decisionId,
                     eventType(type), payload(type, event), recordedAt));
         }
         return List.copyOf(events);

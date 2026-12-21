@@ -23,10 +23,10 @@ final class ObjectiveCheck {
     /** Checks the reported score against the recomputed one, and returns the reported score. */
     static List<BigInteger> check(Object request, Object result, Context context, Ordered<ContainerSpec> fabricated,
             List<ResultIssue> issues) {
-        Object configuration = Json.get(request, "configuration", Map.of());
-        Object selected = Json.get(configuration, "objective", "default");
+        Object configuration = Json.field(request, "configuration", Map.of());
+        Object selected = Json.field(configuration, "objective", "default");
         Object reportedName = Json.get(result, "objective");
-        if ((Json.has(configuration, "objective") || reportedName != null) && !Json.equals(reportedName, selected)) {
+        if ((Json.get(configuration, "objective") != null || reportedName != null) && !Json.equals(reportedName, selected)) {
             issues.add(new ResultIssue("objective_mismatch", "reported " + PyFormat.repr(reportedName) + ", requested "
                     + PyFormat.repr(selected)));
         }
@@ -186,9 +186,9 @@ final class ObjectiveCheck {
         BigInteger grams = Exact.ceilDiv(billedTicks, Units.TICKS_PER_GRAM);
         for (int index = 0; index < brackets.size() && index < prices.size(); index++) {
             if (grams.compareTo(brackets.get(index)) <= 0) {
-                BigInteger base = prices.get(index).max(Json.pyInt(Json.get(table, "minimum_charge_minor", 0L),
+                BigInteger base = prices.get(index).max(Json.pyInt(Json.field(table, "minimum_charge_minor", 0L),
                         "minimum_charge_minor"));
-                BigInteger permille = Json.pyInt(Json.get(table, "fuel_surcharge_permille", 0L), "fuel_surcharge_permille");
+                BigInteger permille = Json.pyInt(Json.field(table, "fuel_surcharge_permille", 0L), "fuel_surcharge_permille");
                 return base.add(Exact.ceilDiv(base.multiply(permille), THOUSAND));
             }
         }
@@ -201,7 +201,7 @@ final class ObjectiveCheck {
     }
 
     static void checkSolverSelection(Object request, Object result, List<ResultIssue> issues) {
-        Object selected = Json.get(Json.get(request, "configuration", Map.of()), "solvers", List.of());
+        Object selected = Json.get(Json.field(request, "configuration", Map.of()), "solvers", List.of());
         if (!Json.truthy(selected)) {
             return;
         }
@@ -246,7 +246,7 @@ final class ObjectiveCheck {
             Object group = Json.get(raw, "group");
             if (group != null) {
                 expected.set(group, expected.get(group, BigInteger.ZERO)
-                        .add(Json.integer(Json.get(raw, "quantity", 1L), "quantity")));
+                        .add(Json.integer(Json.field(raw, "quantity", 1L), "quantity")));
             }
         }
         for (Object group : Json.sorted(located.keys())) {
@@ -268,10 +268,10 @@ final class ObjectiveCheck {
     /** Every fixed placement is reported where the request put it, and nothing else claims to be. */
     static void checkFixedPlacements(Object request, Object result, String unit, List<ResultIssue> issues) {
         Map<List<Object>, List<Object>> requested = new LinkedHashMap<>();
-        for (Object entry : Json.items(Json.get(request, "fixed_placements", List.of()), "fixed_placements")) {
+        for (Object entry : Json.items(Json.field(request, "fixed_placements", List.of()), "fixed_placements")) {
             String containerId = PyFormat.str(Json.at(entry, "container_type")) + "#"
-                    + PyFormat.str(Json.get(entry, "container_instance", 1L));
-            Object position = Json.get(entry, "position", Map.of());
+                    + PyFormat.str(Json.field(entry, "container_instance", 1L));
+            Object position = Json.field(entry, "position", Map.of());
             List<Object> key = new ArrayList<>(List.of(containerId, Json.at(entry, "item_type")));
             for (String axis : List.of("x", "y", "z")) {
                 key.add(Units.toTicks(Json.get(position, axis, 0L), unit, Units.LENGTH));

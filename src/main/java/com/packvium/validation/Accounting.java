@@ -44,63 +44,6 @@ final class Accounting {
         }
     }
 
-    /**
-     * Participating {@code require_container_tag} rules, resolved from the request alone -- a
-     * second implementation of the policy resolution, so a bug shared with an engine cannot hide
-     * behind agreement with it.
-     */
-    static List<Object> containerTagRules(Object request) {
-        Object policy = Json.get(request, "policy");
-        if (!Json.isDict(policy)) {
-            return List.of();
-        }
-        Object declared = Json.get(policy, "rules");
-        if (!(declared instanceof List<?> rules) || rules.isEmpty()) {
-            return List.of();
-        }
-        BigInteger asOf = Json.intInstance(Json.get(policy, "as_of"));
-        if (asOf == null) {
-            return List.of();
-        }
-        Object shipment = Json.get(policy, "shipment");
-        Object facts = Json.truthy(shipment) ? shipment : Map.of();
-        Ordered<Object> latest = new Ordered<>();
-        for (Object rule : rules) {
-            if (!Json.isDict(rule) || !Json.has(rule, "require_container_tag")) {
-                continue;
-            }
-            Object appliesTo = Json.get(rule, "applies_to");
-            appliesTo = Json.truthy(appliesTo) ? appliesTo : Map.of();
-            if (!Json.isDict(appliesTo)) {
-                throw MalformedResult.shape("applies_to must be an object");
-            }
-            if (!applies(Json.dict(appliesTo), facts)) {
-                continue;
-            }
-            if (Json.compare(Json.get(rule, "effective_at", 0L), asOf) > 0) {
-                continue;
-            }
-            Object id = Json.get(rule, "id");
-            Object current = latest.get(id);
-            boolean newer = current == null || Json.compare(
-                    List.of(Json.get(rule, "effective_at", 0L), Json.get(rule, "version", 0L)),
-                    List.of(Json.get(current, "effective_at", 0L), Json.get(current, "version", 0L))) > 0;
-            if (newer) {
-                latest.set(id, rule);
-            }
-        }
-        return latest.values();
-    }
-
-    private static boolean applies(Map<?, ?> appliesTo, Object shipment) {
-        for (Map.Entry<?, ?> fact : appliesTo.entrySet()) {
-            if (!Json.equals(Json.get(shipment, String.valueOf(fact.getKey())), fact.getValue())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     static void checkAccounting(Object result, Context context, List<ResultIssue> issues) {
         Ordered<Boolean> seen = new Ordered<>();
         Ordered<Long> perType = new Ordered<>();
@@ -275,7 +218,7 @@ final class Accounting {
     private static void checkPolicyCitation(Object unpacked, ItemSpec spec, Context context, String itemId,
             List<ResultIssue> issues) {
         List<Object> blocking = new ArrayList<>();
-        for (Object rule : context.rules()) {
+        for (Object rule : PolicyRules.containerTagSubset(context.rules())) {
             Object requirement = Json.at(rule, "require_container_tag");
             if (!holds(spec.tags(), Json.get(requirement, "item_tag"))) {
                 continue;

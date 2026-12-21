@@ -44,6 +44,26 @@ class AdmissionCeilingsTest {
     }
 
     @Test
+    void theItemsHoldAtMostAMillionUnitsInAllOnBothPaths() {
+        String cube = "{\"id\": \"%s\", \"quantity\": %d, "
+                + "\"dimensions\": {\"length\": \"50\", \"width\": \"50\", \"height\": \"50\"}}";
+        String request = "{\"items\": [" + cube.formatted("cube", 600_000) + ", " + cube.formatted("second", 400_001)
+                + "], \"containers\": [{\"id\": \"box\", "
+                + "\"inner_dimensions\": {\"length\": \"100\", \"width\": \"100\", \"height\": \"100\"}}]}";
+        InvalidRequestException json = assertThrows(InvalidRequestException.class,
+                () -> RequestPacker.pack(JsonReader.parse(request)));
+        List<String> expected = List.of("above_maximum", "/items", "must hold at most 1000000 units in all");
+        assertEquals(expected, List.of(json.reason(), json.field(), json.detail()));
+        InvalidRequestException object = assertThrows(InvalidRequestException.class,
+                () -> new Packer(PackingConfig.fast(60_000)).pack(
+                        List.of(Item.builder("cube", Dimensions.mm(50, 50, 50)).quantity(600_000).build(),
+                                Item.builder("second", Dimensions.mm(50, 50, 50)).quantity(400_001).build()),
+                        List.of(Container.builder("box", Dimensions.mm(100, 100, 100)).build())));
+        assertEquals(expected, List.of(object.reason(), object.field(), object.detail()));
+        com.packvium.support.RequestRules.totalItemUnits(List.of(999_999L, 1L));
+    }
+
+    @Test
     void aRateTablePricedPastTheMoneyCeilingIsRefusedOnBothPaths() {
         InvalidRequestException json = assertThrows(InvalidRequestException.class,
                 () -> RequestPacker.pack(JsonReader.parse(rateRequest(4503599627370496L, 1000))));
@@ -84,6 +104,58 @@ class AdmissionCeilingsTest {
                 () -> new Packer(PackingConfig.fast(60_000)).pack(List.of(cubes(items)), List.of(box(cost, quantity, price))));
         assertEquals(List.of("above_maximum", "/containers", detail),
                 List.of(object.reason(), object.field(), object.detail()));
+    }
+
+    /**
+     * What a billing objective could sum, in weight ticks, is held to 2^63 - 1 on both paths: a
+     * 2000 mm cube bills about 2.9e19 at a divisor of 1 in millimetres and pounds, and three
+     * 1000 mm cubes pass it only together.
+     */
+    @Test
+    void theWeightABillingObjectiveCouldSumIsHeldToTheCeilingOnBothPaths() {
+        assertBilledRefused("shipping_cost", 1, 2000, 1);
+        assertBilledRefused("shipping_cost", 3, 1000, 3);
+        assertBilledAdmitted("shipping_cost", 1, 1000, 1);
+        assertBilledAdmitted("default", 1, 2000, 1);
+    }
+
+    private static void assertBilledRefused(String objective, long items, int sideMm, long quantity) {
+        String detail = "must bill at most 9223372036854775807 weight ticks in all across the containers the items can open";
+        InvalidRequestException json = assertThrows(InvalidRequestException.class,
+                () -> RequestPacker.pack(JsonReader.parse(billedRequest(objective, items, sideMm, quantity))));
+        assertEquals(List.of("above_maximum", "/containers", detail), List.of(json.reason(), json.field(), json.detail()));
+        InvalidRequestException object = assertThrows(InvalidRequestException.class,
+                () -> billedPacker(objective).pack(List.of(cubes(items)), List.of(billedBox(sideMm, quantity))));
+        assertEquals(List.of("above_maximum", "/containers", detail),
+                List.of(object.reason(), object.field(), object.detail()));
+    }
+
+    private static void assertBilledAdmitted(String objective, long items, int sideMm, long quantity) {
+        RequestPacker.pack(JsonReader.parse(billedRequest(objective, items, sideMm, quantity)));
+        billedPacker(objective).pack(List.of(cubes(items)), List.of(billedBox(sideMm, quantity)));
+    }
+
+    private static Packer billedPacker(String objective) {
+        return new Packer(PackingConfig.builder(com.packvium.config.SolverProfile.FAST).timeLimitMs(60_000)
+                .objective(objective).dimensionalWeightDivisor(1L).dimensionalWeightLengthUnit("mm")
+                .dimensionalWeightWeightUnit("lb").build());
+    }
+
+    private static Container billedBox(int sideMm, long quantity) {
+        return Container.builder("box", Dimensions.mm(sideMm, sideMm, sideMm)).quantity(quantity).build();
+    }
+
+    private static String billedRequest(String objective, long items, int sideMm, long quantity) {
+        return """
+                {"units": {"length": "mm"},
+                 "configuration": {"solver_profile": "fast", "time_limit_ms": 60000, "objective": "%s",
+                                   "dimensional_weight_divisor": 1, "dimensional_weight_length_unit": "mm",
+                                   "dimensional_weight_weight_unit": "lb",
+                                   "effort_budget": {"max_candidates_evaluated": 200000}},
+                 "items": [{"id": "cube", "quantity": %d, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+                 "containers": [{"id": "box", "quantity": %d,
+                                 "inner_dimensions": {"length": "%d", "width": "%d", "height": "%d"}}]}"""
+                .formatted(objective, items, quantity, sideMm, sideMm, sideMm);
     }
 
     private static Item cubes(long quantity) {

@@ -224,6 +224,26 @@ public final class PlanRevision {
         return revision;
     }
 
+    /** One event of a revision the reader admits, with its sequence as the admitted integer. */
+    record AdmittedEvent(long sequence, Map<?, ?> event) {
+    }
+
+    /**
+     * A revision's events with their admitted sequences, after the reader's own checks:
+     * {@code invalid_revision} when the document is not a revision, then {@code invalid_event} for
+     * the first event whose shape no revision may carry. The guard {@link RevisionOutcomes} shares
+     * with this class. O(e) for e events.
+     */
+    static List<AdmittedEvent> admittedEvents(Object document) {
+        Map<?, ?> revision = requireRevision(document);
+        Set<String> hulls = hullTypes(revision.get("request"));
+        List<?> events = (List<?>) revision.get("events");
+        for (Object event : events) {
+            requireShape(event, hulls);
+        }
+        return events.stream().map(event -> new AdmittedEvent(sequenceOf(event), (Map<?, ?>) event)).toList();
+    }
+
     private static Map<?, ?> requireArtifact(Object document, Object request) {
         if (!(document instanceof Map<?, ?> artifact) || !OperationalArtifact.FORMAT.equals(artifact.get("format"))) {
             throw new PlanRevisionException("invalid_artifact", "not a " + OperationalArtifact.FORMAT + " document");
@@ -473,6 +493,13 @@ public final class PlanRevision {
             keyed.put("container_instance", 1L);
             keyed.putAll(thaw(entry));
             keyed.remove("placement_id");
+            // A null instance or position is the default, so it is left out like an absent one.
+            if (keyed.get("container_instance") == null) {
+                keyed.put("container_instance", 1L);
+            }
+            if (keyed.containsKey("position") && keyed.get("position") == null) {
+                keyed.remove("position");
+            }
             return keyed;
         }
     }

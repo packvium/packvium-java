@@ -19,7 +19,8 @@ import org.junit.jupiter.api.Test;
  */
 class ParetoFrontierTest {
     /** Few distinct values, so ties, duplicates and signed zeros are common rather than rare. */
-    private static final double[] VALUES = {-0.0, 0.0, 1.0, 2.0, 2.5, 3.0, -1.0, 1e300,
+    // The edge of the exact range, where the comparison could still go wrong; every finite value is admitted.
+    private static final double[] VALUES = {-0.0, 0.0, 1.0, 2.0, 2.5, 3.0, -1.0, 9007199254740991.0,
         Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY};
 
     @Test
@@ -69,12 +70,11 @@ class ParetoFrontierTest {
         Map<String, Double> absent = new HashMap<>();
         absent.put("cost", 1.0);
         absent.put("utilisation", null);
-        List<CandidateResult> absentValue = List.of(candidate("a", 1.0, 0.5), new CandidateResult("p", "b", absent));
-        // Whatever the pairwise path does with an absent value, the report still does.
-        Class<? extends Throwable> pairwise = assertThrows(RuntimeException.class,
-                () -> Pareto.pairwiseFrontier(absentValue, directions)).getClass();
-        assertEquals(pairwise, assertThrows(RuntimeException.class,
-                () -> Pareto.generateReport(absentValue, directions)).getClass());
+        // An absent value never reaches either path: the candidate refuses it, as the reference
+        // refuses a value that is not a number.
+        NonFiniteMetricError refused = assertThrows(NonFiniteMetricError.class,
+                () -> new CandidateResult("p", "b", absent));
+        assertEquals("b on profile p: metric 'utilisation' is not a number", refused.getMessage());
     }
 
     private static CandidateResult candidate(String engine, double cost, double utilisation) {

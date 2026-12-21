@@ -34,19 +34,19 @@ final class Spec {
             ItemSpec spec = new ItemSpec(
                     Json.text(id, "an item id"),
                     Units.dimensions(Json.at(raw, "dimensions"), unit),
-                    Units.toTicks(Json.get(raw, "weight", 0L), "g", Units.WEIGHT),
-                    Json.get(raw, "quantity", 1L),
+                    Units.toTicks(Json.field(raw, "weight", 0L), "g", Units.WEIGHT),
+                    Json.field(raw, "quantity", 1L),
                     List.copyOf(allowed),
                     stackable,
                     mustBeOnFloor,
                     measured(raw, "max_top_load", "g", Units.WEIGHT),
-                    Units.ratioOf(Json.get(raw, "minimum_support_ratio", 0L)),
-                    tagSet(Json.get(raw, "tags", List.of()), "tags"),
-                    tagSet(Json.get(raw, "eligible_container_tags", List.of()), "eligible_container_tags"),
+                    Units.ratioOf(Json.field(raw, "minimum_support_ratio", 0L)),
+                    tagSet(Json.field(raw, "tags", List.of()), "tags"),
+                    tagSet(Json.field(raw, "eligible_container_tags", List.of()), "eligible_container_tags"),
                     Json.optionalInteger(Json.get(raw, "max_stacked_items"), "max_stacked_items"),
                     Json.get(raw, "ground_contact_rule"),
                     measured(raw, "nesting_height", unit, Units.LENGTH),
-                    tagSet(Json.get(raw, "incompatible_tags", List.of()), "incompatible_tags"),
+                    tagSet(Json.field(raw, "incompatible_tags", List.of()), "incompatible_tags"),
                     Json.optionalInteger(Json.get(raw, "stop_index"), "stop_index"),
                     Json.get(raw, "value"),
                     Json.get(raw, "shape_type", "rigid_cuboid"),
@@ -115,15 +115,15 @@ final class Spec {
                     deck == null ? declared : List.of(declared.get(0).add(deck.x().multiply(Exact.TWO)),
                             declared.get(1).add(deck.y().multiply(Exact.TWO)), declared.get(2)),
                     outer == null ? null : Units.dimensions(outer, unit),
-                    Json.integer(Json.get(raw, "cost_minor", 0L), "cost_minor"),
+                    Json.integer(Json.field(raw, "cost_minor", 0L), "cost_minor"),
                     measured(raw, "max_payload", "g", Units.WEIGHT),
                     Json.optionalInteger(Json.get(raw, "max_items"), "max_items"),
                     Json.optionalInteger(Json.get(raw, "quantity"), "quantity"),
                     obstacles(raw, unit),
-                    tagSet(Json.get(raw, "tags", List.of()), "tags"),
+                    tagSet(Json.field(raw, "tags", List.of()), "tags"),
                     tagLimits(raw),
-                    Units.ratioOf(Json.get(raw, "void_fill_reserve_ratio", 0L)),
-                    Units.toTicks(Json.get(raw, "tare_weight", 0L), "g", Units.WEIGHT),
+                    Units.ratioOf(Json.field(raw, "void_fill_reserve_ratio", 0L)),
+                    Units.toTicks(Json.field(raw, "tare_weight", 0L), "g", Units.WEIGHT),
                     axles(raw, unit),
                     measured(raw, "max_stack_density", "g", Units.WEIGHT),
                     Json.get(raw, "rate_table"),
@@ -170,7 +170,7 @@ final class Spec {
     }
 
     private static List<String> accessDirections(Object raw) {
-        List<?> declared = Json.items(Json.get(raw, "access_directions", List.of()), "access_directions");
+        List<?> declared = Json.items(Json.field(raw, "access_directions", List.of()), "access_directions");
         declared.forEach(Json::hashKey);
         return EXIT_DIRECTIONS.stream().filter(direction -> declared.stream()
                 .anyMatch(named -> Json.isText(named, direction))).toList();
@@ -178,10 +178,10 @@ final class Spec {
 
     private static List<Cuboid> obstacles(Object raw, String unit) {
         List<Cuboid> boxes = new ArrayList<>();
-        for (Object obstacle : Json.items(Json.get(raw, "obstacles", List.of()), "obstacles")) {
+        for (Object obstacle : Json.items(Json.field(raw, "obstacles", List.of()), "obstacles")) {
             List<Object> components = new ArrayList<>();
             components.add(obstacle);
-            components.addAll(Json.items(Json.get(obstacle, "additional_boxes", List.of()), "additional_boxes"));
+            components.addAll(Json.items(Json.field(obstacle, "additional_boxes", List.of()), "additional_boxes"));
             for (Object component : components) {
                 Object origin = Json.get(component, "origin", Map.of());
                 List<BigInteger> sides = Units.dimensions(Json.at(component, "dimensions"), unit);
@@ -196,7 +196,7 @@ final class Spec {
 
     /** {@code {str(tag): int(limit)}}, sorted by tag as the reference iterates it. */
     private static List<Map.Entry<String, BigInteger>> tagLimits(Object raw) {
-        Object declared = Json.get(raw, "tag_limits", Map.of());
+        Object declared = Json.field(raw, "tag_limits", Map.of());
         if (!Json.isDict(declared)) {
             throw MalformedResult.shape("tag_limits must be an object");
         }

@@ -25,7 +25,7 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * Runs every shipped example the way its Javadoc tells a reader to, and checks what it prints
  * twice: against the committed Java output, and against what the PHP or Python example of the
- * same name prints in Packvium 1.13.0.
+ * same name prints in Packvium 1.14.0.
  *
  * <p>The comparison is with PHP, the port's model, except where PHP has no such example or tells
  * another story: {@code execution} continues into operator locks, {@code intelligence} exists only
@@ -116,7 +116,7 @@ class ExamplesTest {
                             + " container.pallet_overhang_limit+axles; t",
                     "  sending one anyway: unsupported_feature: the PHP engine does not yet implement"
                             + " container.pallet_overhang_limit+axles; th",
-                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.13.0.jar",
+                    "the CLI takes exactly the document above:  echo '...' | java -jar target/packvium-1.14.0.jar",
                     "the CLI takes exactly the document above:  echo '...' | php bin/packvium")),
             Map.entry("errors", Map.of(
                     // The reference names its own language's base exception.
