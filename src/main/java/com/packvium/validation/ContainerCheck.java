@@ -2,6 +2,7 @@ package com.packvium.validation;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -277,6 +278,36 @@ final class ContainerCheck {
             }
         }
         return payload;
+    }
+
+    /**
+     * A reported {@code gross_weight} is the container's tare plus what it holds. The billed weight
+     * of the shipping objectives is read from it, so a wrong one would carry a wrong score. O(p).
+     */
+    static void checkGrossWeight(Object packed, ContainerSpec spec, Ordered<ItemSpec> items, List<ResultIssue> issues) {
+        Object reported = Json.get(packed, "gross_weight");
+        if (reported == null) {
+            return;
+        }
+        BigInteger computed = spec.tareWeight().add(payloadOf(packed, items));
+        Object ticks = Json.get(reported, "ticks");
+        if (!Json.equalsInt(ticks, computed)) {
+            issues.add(new ResultIssue("gross_weight_mismatch", PyFormat.str(Json.at(packed, "id")) + ": reported "
+                    + PyFormat.str(ticks) + ", computed " + computed));
+        }
+    }
+
+    /**
+     * No two containers carry one id: a group split over two of them would read as together.
+     * One that states none is judged as before, by the ids of its placements. O(containers).
+     */
+    static void checkIds(Object result, List<ResultIssue> issues) {
+        Set<String> seen = new HashSet<>();
+        for (Object container : Json.items(Json.at(result, "containers"), "result.containers")) {
+            if (Json.get(container, "id") instanceof String id && !seen.add(id)) {
+                issues.add(new ResultIssue("duplicate_container_id", id));
+            }
+        }
     }
 
     static void check(Object packed, ContainerSpec spec, Ordered<ItemSpec> items, BigInteger clearance,

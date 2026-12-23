@@ -10,6 +10,7 @@ import com.packvium.commerce.policy.PolicyRegistry;
 import com.packvium.commerce.policy.PolicyScope;
 import com.packvium.commerce.policy.Rule;
 import com.packvium.commerce.policy.RuleNotFoundException;
+import com.packvium.commerce.policy.UnsupportedPredicateException;
 import com.packvium.commerce.rating.CarrierRegistry;
 import com.packvium.commerce.rating.RateBreakdown;
 import com.packvium.commerce.rating.RatingRequest;
@@ -95,6 +96,8 @@ public final class Api {
             return ok("decision", decide(loaded.policies(), scope, context, request, pin).toArray());
         } catch (Rejection rejection) {
             return rejected(rejection);
+        } catch (UnsupportedPredicateException error) {
+            throw new CommerceInputException("document.policy_rules: " + error.getMessage(), error);
         }
     }
 

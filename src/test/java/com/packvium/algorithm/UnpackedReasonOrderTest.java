@@ -7,6 +7,7 @@ import com.packvium.constraint.PlacementConstraint;
 import com.packvium.extension.ExtensionRegistry;
 import com.packvium.serialization.JsonReader;
 import com.packvium.serialization.RequestPacker;
+import com.packvium.validation.ResultValidator;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,20 @@ class UnpackedReasonOrderTest {
                     .map(container -> (String) ((Map<?, ?>) container).get("container_type")).toList();
             assertEquals(List.of("10", "9"), opened, profile);
         }
+    }
+
+    /** The item fits bare in a rotation it may not take, and in none once the clearance is around it. */
+    @Test
+    void anItemTooLargeOnlyWithItsClearanceIsNotBlamedOnItsRotations() {
+        Object request = JsonReader.parse("""
+                {"units": {"length": "mm"}, "configuration": {"time_limit_ms": 60000, "clearance": "25.4"},
+                 "items": [{"id": "i0", "allowed_rotations": ["WHL"],
+                            "dimensions": {"length": "330.2", "width": "203.2", "height": "177.8"}}],
+                 "containers": [{"id": "box0",
+                                 "inner_dimensions": {"length": "228.6", "width": "355.6", "height": "304.8"}}]}""");
+        Map<String, Object> result = RequestPacker.pack(request);
+        assertEquals(List.of("no_compatible_container_dimensions"), reasons(result));
+        assertEquals(List.of(), ResultValidator.validate(request, result));
     }
 
     private static List<String> reasons(Map<String, Object> result) {

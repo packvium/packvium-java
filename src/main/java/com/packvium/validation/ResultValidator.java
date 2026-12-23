@@ -82,6 +82,7 @@ public final class ResultValidator {
         Ordered<ContainerSpec> fabricated = checkContainers(validated, result, context, globalSupport, issues);
         checkContainerCounts(validated, configuration, containers, issues);
         ObjectiveCheck.checkFixedPlacements(request, validated, unit, issues);
+        ContainerCheck.checkIds(validated, issues);
         PlacementIds.check(result, issues);
         ObjectiveCheck.checkGroups(request, validated, issues);
         ObjectiveCheck.checkSolverSelection(request, validated, issues);
@@ -147,6 +148,8 @@ public final class ResultValidator {
                     context.items(), context.clearance(), issues);
             if (spec.madeToMeasure() != null) {
                 fabricated.set(Json.at(packed, "id"), spec);
+            } else {
+                ContainerCheck.checkGrossWeight(packed, spec, context.items(), issues);
             }
             ContainerCheck.check(packed, spec, context.items(), context.clearance(), globalSupport, issues);
             PolicyCheck.check(packed, spec, context.items(), context.rules(), issues);
@@ -174,7 +177,7 @@ public final class ResultValidator {
                         + ", available " + quantity));
             }
         }
-        BigInteger limit = Json.optionalInteger(Json.get(configuration, "max_containers"), "max_containers");
+        BigInteger limit = Json.wholeField(configuration, "max_containers", null, "configuration");
         if (limit != null && BigInteger.valueOf(opened.size()).compareTo(limit) > 0) {
             issues.add(new ResultIssue("max_containers_exceeded", opened.size() + " containers opened, limit " + limit));
         }

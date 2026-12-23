@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** The summary, the item accounting, and the proof behind every unpacked reason. */
 final class Accounting {
@@ -240,22 +241,25 @@ final class Accounting {
             return;
         }
         Object details = Json.get(unpacked, "details");
-        String cited = "";
-        if (Json.truthy(details)) {
-            List<String> parts = new ArrayList<>();
-            for (Object detail : Json.items(details, "details")) {
-                parts.add(Json.text(detail, "details"));
-            }
-            cited = String.join(" ", parts);
-        }
-        for (Object rule : blocking) {
-            String name = PyFormat.str(Json.at(rule, "id")) + "@" + PyFormat.str(Json.at(rule, "version"));
-            if (cited.contains(name)) {
+        List<?> cited = Json.truthy(details) ? Json.items(details, "details") : List.of();
+        for (Object detail : cited) {
+            String text = Json.text(detail, "details");
+            if (blocking.stream().anyMatch(rule -> cites(text, rule))) {
                 return;
             }
         }
-        issues.add(new ResultIssue("invalid_proven_reason", itemId + ": cites " + PyFormat.string(cited)
+        String joined = cited.stream().map(detail -> Json.text(detail, "details")).collect(Collectors.joining(" "));
+        issues.add(new ResultIssue("invalid_proven_reason", itemId + ": cites " + PyFormat.string(joined)
                 + ", which names no rule that actually blocks it"));
+    }
+
+    /**
+     * Whether a {@code policy_rule} detail names this rule. The engines write {@code <id>@<version>: <why>},
+     * and only the whole citation counts: {@code not-cold@1} and {@code cold@12} do not name {@code cold@1}.
+     */
+    private static boolean cites(String detail, Object rule) {
+        String citation = PyFormat.str(Json.at(rule, "id")) + "@" + PyFormat.str(Json.at(rule, "version"));
+        return detail.equals(citation) || detail.startsWith(citation + ":");
     }
 
     private static void checkObservations(Object proof, Object reason, String itemId, List<ResultIssue> issues) {

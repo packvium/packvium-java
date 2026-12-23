@@ -1,7 +1,10 @@
 package com.packvium.serialization;
 
+import com.packvium.support.JsonValue;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,17 +48,23 @@ final class CatalogVersions {
         if (!seen.add(catalogId)) {
             throw new IllegalArgumentException("catalog_versions_used contains ambiguous duplicate '" + catalogId + "'");
         }
-        requireAtLeast(reference, "version", 1, at);
-        requireAtLeast(reference, "effective_at", 0, at);
-        requireAtLeast(reference, "resolved_at", 0, at);
         @SuppressWarnings("unchecked") // JsonReader only ever builds String-keyed objects.
-        Map<String, Object> typed = (Map<String, Object>) reference;
-        return typed;
+        Map<String, Object> admitted = new LinkedHashMap<>((Map<String, Object>) reference);
+        admitted.put("version", admittedInteger(reference, "version", 1, at));
+        admitted.put("effective_at", admittedInteger(reference, "effective_at", 0, at));
+        admitted.put("resolved_at", admittedInteger(reference, "resolved_at", 0, at));
+        return admitted;
     }
 
-    private static void requireAtLeast(Map<?, ?> reference, String field, long minimum, String at) {
-        if (!(reference.get(field) instanceof Long value) || value < minimum) {
+    /** A whole float is the integer it spells, and it has to be one every engine holds. */
+    private static long admittedInteger(Map<?, ?> reference, String field, long minimum, String at) {
+        BigInteger value = JsonValue.wholeNumber(reference.get(field));
+        if (value == null || value.compareTo(BigInteger.valueOf(minimum)) < 0) {
             throw new IllegalArgumentException(at + "." + field + " must be >= " + minimum);
         }
+        if (value.bitLength() > 63) {
+            throw new IllegalArgumentException(at + "." + field + " must be <= " + Long.MAX_VALUE);
+        }
+        return value.longValue();
     }
 }

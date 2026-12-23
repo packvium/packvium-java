@@ -113,6 +113,29 @@ final class Json {
         return whole;
     }
 
+    /**
+     * An integer request field judged by value, as every engine admits it: {@code 2.0} is
+     * {@code 2}, and a fraction, text or boolean is refused rather than counted with. Absent or
+     * null is the fallback.
+     */
+    static BigInteger wholeField(Object owner, String key, BigInteger fallback, String where) {
+        Object value = get(owner, key);
+        if (value == null) {
+            return fallback;
+        }
+        BigInteger whole = strictInt(value);
+        if (whole != null) {
+            return whole;
+        }
+        if (value instanceof BigDecimal) {
+            double number = floating(value);
+            if (Double.isFinite(number) && Math.floor(number) == number) {
+                return new BigDecimal(number).toBigInteger();
+            }
+        }
+        throw MalformedResult.shape(where + "." + key + " must be an integer");
+    }
+
     static BigInteger optionalInteger(Object value, String what) {
         return value == null ? null : integer(value, what);
     }

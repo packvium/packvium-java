@@ -246,7 +246,7 @@ final class ObjectiveCheck {
             Object group = Json.get(raw, "group");
             if (group != null) {
                 expected.set(group, expected.get(group, BigInteger.ZERO)
-                        .add(Json.integer(Json.field(raw, "quantity", 1L), "quantity")));
+                        .add(Json.wholeField(raw, "quantity", BigInteger.ONE, "item")));
             }
         }
         for (Object group : Json.sorted(located.keys())) {

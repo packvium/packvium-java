@@ -36,9 +36,12 @@ final class BilledWeight {
     private BilledWeight() {
     }
 
-    /** Whether an objective bills a container at its dimensional weight: it needs a divisor. */
+    /**
+     * Whether an objective bills a container at its dimensional weight: it needs a divisor. A
+     * request may leave the objective out, and an immutable set refuses to be asked about null.
+     */
     static boolean bills(String objective, Optional<Long> divisor) {
-        return divisor.isPresent() && BILLING_OBJECTIVES.contains(objective);
+        return divisor.isPresent() && objective != null && BILLING_OBJECTIVES.contains(objective);
     }
 
     /**

@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
  * <p>Run it:
  *
  * <pre>
- *     java -cp target/packvium-1.14.0.jar examples/Policy.java
+ *     java -cp target/packvium-1.14.1.jar examples/Policy.java
  * </pre>
  *
  * <p>Tags already say "these two never share a box" ({@code incompatible_tags}) and "this item

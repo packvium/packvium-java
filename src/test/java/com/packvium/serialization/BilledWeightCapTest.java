@@ -94,6 +94,18 @@ class BilledWeightCapTest {
                 List.of(object.reason(), object.field(), object.detail()));
     }
 
+    @Test
+    void aDivisorWithoutAnObjectiveBillsNothingAndIsAnswered() {
+        for (String objective : List.of("", "\"objective\": null, ")) {
+            String request = """
+                    {"configuration": {%s"dimensional_weight_divisor": 5000},
+                     "items": [{"id": "cube", "dimensions": {"length": 10, "width": 10, "height": 10}}],
+                     "containers": [{"id": "box", "inner_dimensions": {"length": 30, "width": 30, "height": 30}}]}"""
+                    .formatted(objective);
+            assertDoesNotThrow(() -> RequestRules.check(JsonReader.parse(request)), objective);
+        }
+    }
+
     private static void check(List<Box> boxes, String objective, Long limit) {
         List<Container> containers = new ArrayList<>();
         for (int index = 0; index < boxes.size(); index++) {

@@ -19,10 +19,13 @@ import com.packvium.support.SortKey;
 import com.packvium.unit.Weight;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -61,8 +64,8 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
     /**
      * Every profile but {@code quality} leaves {@code containerPlanNodeLimit} at one, which would
      * stop the lattice enumeration before its first block, so under them the solver carries its
-     * own bound ({@link #START_NODE_LIMIT}); the start {@code fast} and {@code balanced} add passes
-     * it as {@code nodeLimit}.
+     * own bound ({@link #START_NODE_LIMIT}); the added block start passes it as
+     * {@code nodeLimit}.
      */
     public HomogeneousBlockSolver(List<PlacementConstraint> constraints, List<Mode> modes, Optional<Long> nodeLimit) {
         this.constraints = List.copyOf(constraints);
@@ -70,7 +73,7 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
         this.nodeLimit = nodeLimit;
     }
 
-    /** The bound of the block start {@code fast} and {@code balanced} add, when this is one. */
+    /** The bound of the added block start, when this is one. */
     Optional<Long> nodeLimit() {
         return nodeLimit;
     }
@@ -142,7 +145,10 @@ public final class HomogeneousBlockSolver implements SingleContainerSolver {
                 || container.voidFillReserveRatio() > 0 || container.isFlatBag() || container.deck().isPresent()) {
             return false;
         }
-        return items.stream().map(ItemInstance::item).allMatch(HomogeneousBlockSolver::unrestricted);
+        // A quantity's instances share one immutable Item, so each is asked once.
+        Set<Item> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+        items.forEach(instance -> distinct.add(instance.item()));
+        return distinct.stream().allMatch(HomogeneousBlockSolver::unrestricted);
     }
 
     private static boolean unrestricted(Item item) {
