@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -331,6 +332,35 @@ class OutcomeLedgerTest {
             ledger.record(chosen(5L, "e1"));
             ledger.record(chosen(9007199254740993L, "e2"));
             assertEquals(List.of("e0", "e1", "e2"), ids(ledger.eventsForDecision("d1")));
+        }
+    }
+
+    @Nested
+    class APayloadIsAPrivateNumberChecked {
+        private OutcomeEvent chosen(Object score) {
+            return new OutcomeEvent("e1", "d1", OutcomeEventType.ALTERNATIVE_CHOSEN,
+                    Map.of("objective_score", score), 0);
+        }
+
+        /** It equals nothing, so a redelivery of the event could never match the recorded one. */
+        @Test
+        void aNanIsRefusedAtAnyDepth() {
+            for (Object score : List.of(Double.NaN, List.of(1L, Double.NaN), Map.of("a", List.of(Float.NaN)))) {
+                IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> chosen(score));
+                assertEquals("payload field 'objective_score' is not a number", error.getMessage());
+            }
+            assertEquals(Double.POSITIVE_INFINITY,
+                    chosen(Double.POSITIVE_INFINITY).payload().get("objective_score"));
+        }
+
+        @Test
+        void changingANestedListAfterwardsChangesNothingRecorded() {
+            List<Object> deep = new ArrayList<>(List.of(2L));
+            List<Object> score = new ArrayList<>(List.of(1.0, Map.of("deep", deep)));
+            OutcomeEvent event = chosen(score);
+            score.add(3L);
+            deep.add(4L);
+            assertEquals(List.of(1L, Map.of("deep", List.of(2L))), event.payload().get("objective_score"));
         }
     }
 }

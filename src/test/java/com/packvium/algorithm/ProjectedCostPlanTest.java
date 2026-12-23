@@ -1,12 +1,16 @@
 package com.packvium.algorithm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.packvium.serialization.JsonReader;
 import com.packvium.serialization.RequestPacker;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -31,5 +35,23 @@ class ProjectedCostPlanTest {
         List<Map<String, Object>> containers = (List<Map<String, Object>>) result.get("containers");
         assertEquals(List.of("cheap", "cheap"),
                 containers.stream().map(box -> (String) box.get("container_type")).collect(Collectors.toList()));
+    }
+
+    /** Every budget either finds the cheaper plan or says a larger one could change the answer. */
+    @SuppressWarnings("unchecked")
+    @Test
+    void aCheaperPlanABudgetLeavesUnfinishedIsNeverDroppedInSilence() {
+        Set<Boolean> seen = new HashSet<>();
+        for (int budget = 8; budget < 200; budget++) {
+            Map<String, Object> result = RequestPacker.pack(JsonReader.parse(EIGHT_CUBES.formatted("fast")
+                    .replace("\"solver_profile\"", "\"solvers\":[\"extreme_points\"],\"solver_profile\"")
+                    .replace("1000000}", budget + "}")));
+            boolean best = ((List<Map<String, Object>>) result.get("containers")).stream()
+                    .map(box -> box.get("container_type")).toList().equals(List.of("cheap", "cheap"));
+            Map<String, Object> termination = (Map<String, Object>) result.get("termination");
+            assertTrue(best || Boolean.TRUE.equals(termination.get("any_start_truncated")), "budget " + budget);
+            seen.add(best);
+        }
+        assertEquals(Set.of(true, false), seen);
     }
 }

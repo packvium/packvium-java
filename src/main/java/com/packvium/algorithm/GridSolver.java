@@ -132,7 +132,7 @@ public final class GridSolver implements SingleContainerSolver {
             stats.candidatePointsConsidered += total;
             stats.candidatesEvaluated += total;
             stats.placementsAttempted += total;
-            return new SingleContainerSolution(state, items.subList((int) total, items.size()));
+            return new SingleContainerSolution(state, items.subList((int) total, items.size()), false, false, true);
         }
         long placed = layOut(state, items, lattice, total, config, stats, deadline);
         if (prototype.group().isPresent() && placed < items.size()) {
@@ -183,8 +183,11 @@ public final class GridSolver implements SingleContainerSolver {
             Dimensions envelope = config.clearance().ticks() != 0 ? physical.expand(config.clearance()) : physical;
             long nx = inner.length().ticks() / envelope.length().ticks();
             long ny = inner.width().ticks() / envelope.width().ticks();
-            long layerStep = envelope.height().ticks() - nestingTicks;
-            long nz = Nesting.columnLayers(inner.height().ticks(), envelope.height().ticks(), nestingTicks);
+            // Turned on its side an item can be no taller than its nesting height, and then
+            // nothing can sink into it: that orientation stacks as a plain column.
+            long sink = nestingTicks < envelope.height().ticks() ? nestingTicks : 0;
+            long layerStep = envelope.height().ticks() - sink;
+            long nz = Nesting.columnLayers(inner.height().ticks(), envelope.height().ticks(), sink);
             if (singleLayer) {
                 nz = Math.min(nz, 1);
             }
@@ -206,7 +209,7 @@ public final class GridSolver implements SingleContainerSolver {
             if (bestScore == null || score.compareTo(bestScore) < 0) {
                 bestScore = score;
                 best = new Lattice(oriented.rotation(), physical, envelope, nx, ny, layerStep,
-                        capacity.min(BigInteger.valueOf(Long.MAX_VALUE)).longValueExact(), nestingTicks);
+                        capacity.min(BigInteger.valueOf(Long.MAX_VALUE)).longValueExact(), sink);
             }
         }
         return best;

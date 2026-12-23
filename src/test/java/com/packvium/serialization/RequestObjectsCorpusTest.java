@@ -75,7 +75,7 @@ class RequestObjectsCorpusTest {
     private static final Map<String, String> DIFFERENT_ON_PURPOSE = differentOnPurpose();
 
     /** Pinned, so the skip set cannot grow without this line changing too. */
-    private static final int SKIPPED = 195;
+    private static final int SKIPPED = 203;
 
     private static Map<String, String> differentOnPurpose() {
         Map<String, String> cases = new LinkedHashMap<>();
@@ -221,6 +221,14 @@ class RequestObjectsCorpusTest {
             cases.put("obstacle-origin-" + value, NOT_A_BOX);
             cases.put("obstacle-additional-origin-" + value, NOT_A_BOX);
         }
+        cases.put("axles-not-list", "a Container holds its axles as a pair of Axle");
+        cases.put("axles-empty", "a Container holds its axles as a pair of Axle");
+        cases.put("axles-one", "a Container holds its axles as a pair of Axle");
+        cases.put("axles-three", "a Container holds its axles as a pair of Axle");
+        cases.put("axles-entry-not-object", "an axle that is not an object is not an Axle");
+        cases.put("axles-position-missing", "Axle requires a position");
+        cases.put("axles-position-null", "Axle requires a position");
+        cases.put("axles-position-not-measure", "a list is no Length, so no Axle can be built from it");
         cases.put("obstacle-additional-boxes-not-list", NOT_A_BOX);
         return cases;
     }

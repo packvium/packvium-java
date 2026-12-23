@@ -17,6 +17,7 @@ import com.packvium.domain.Placement;
 import com.packvium.domain.Rotation;
 import com.packvium.domain.UnpackedItem;
 import com.packvium.extension.CandidateScorer;
+import com.packvium.unit.Length;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -80,7 +81,7 @@ final class UnpackedReasons {
 
     private UnpackedItem explain(ItemInstance item, List<Container> containers, boolean reached,
             SupportDiagnostic diagnostic, Map<String, Long> opened, PackingConfig config) {
-        Reason reason = reason(item, containers, reached);
+        Reason reason = reason(item, containers, config, reached);
         String code = reason.code().equals("no_feasible_placement") && supportIsTheBlocker(item, diagnostic, config)
                 ? "insufficient_support"
                 : reason.code();
@@ -176,13 +177,13 @@ final class UnpackedReasons {
      * Structural proofs first -- they hold whatever the search did, even past the deadline --
      * then what a registered constraint can prove, then what the search observed. O(c * r).
      */
-    Reason reason(ItemInstance item, List<Container> containers, boolean reached) {
-        if (!fitsSomewhere(item, containers, Rotation.all())) {
+    Reason reason(ItemInstance item, List<Container> containers, PackingConfig config, boolean reached) {
+        if (!fitsSomewhere(item, containers, Rotation.all(), config.clearance())) {
             return new Reason("no_compatible_container_dimensions", List.of());
         }
         // Distinguishes "too big in any rotation" from "only this rotation restriction rules every
         // container out"; both are pure geometry.
-        if (!fitsSomewhere(item, containers, item.item().allowedRotations())) {
+        if (!fitsSomewhere(item, containers, item.item().allowedRotations(), config.clearance())) {
             return new Reason("rotation_restricted", List.of());
         }
         boolean weight = containers.stream().anyMatch(container -> container.maxPayload().isEmpty()
@@ -222,10 +223,15 @@ final class UnpackedReasons {
         return Optional.empty();
     }
 
-    private static boolean fitsSomewhere(ItemInstance item, List<Container> containers, List<Rotation> rotations) {
+    /**
+     * Asked of the envelope, as the search and the validator ask it: an item too large only with
+     * its clearance is too large in every rotation, not restricted to a wrong one.
+     */
+    private static boolean fitsSomewhere(ItemInstance item, List<Container> containers, List<Rotation> rotations,
+            Length clearance) {
         for (Container container : containers) {
             for (OrientedDimensions oriented : item.dimensions().uniqueRotations(rotations)) {
-                if (fitsAlone(container, oriented.dimensions())) {
+                if (fitsAlone(container, oriented.dimensions().expand(clearance))) {
                     return true;
                 }
             }

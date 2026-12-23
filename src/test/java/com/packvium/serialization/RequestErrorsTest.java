@@ -3,6 +3,7 @@ package com.packvium.serialization;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.packvium.config.EffortBudget;
 import com.packvium.config.PackingConfig;
@@ -449,6 +450,52 @@ class RequestErrorsTest {
 
     private static Consumer<Map<String, Object>> top(String name, Object value) {
         return data -> data.put(name, value);
+    }
+
+    static Stream<Arguments> malformedAxles() {
+        Object front = Map.of("position", "10");
+        Object rear = Map.of("position", "20");
+        String field = "/containers/0/axles";
+        return Stream.of(
+                Arguments.of(front, "wrong_type", field, "must be a list"),
+                Arguments.of(List.of(front), "invalid_value", field, "must list exactly the front and the rear axle"),
+                Arguments.of(List.of(front, 20L), "wrong_type", field + "/1", "must be an object"),
+                Arguments.of(List.of(Map.of(), rear), "missing_field", field + "/0/position", "is required"),
+                Arguments.of(List.of(front, Map.of("position", List.of(20L))), "wrong_type", field + "/1/position",
+                        "must be a measure"),
+                Arguments.of(List.of(Map.of("position", "10", "max_load", "-1"), rear), "negative_measure",
+                        field + "/0/max_load", "cannot be negative"),
+                Arguments.of(List.of(front, front), "invalid_value", field,
+                        "must place the front axle nearer the origin than the rear axle"),
+                Arguments.of(List.of(front, Map.of("position", "201")), "invalid_value", field,
+                        "must lie within inner_dimensions length"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedAxles")
+    void malformedAxlesAreRefusedAtTheirPointer(Object axles, String reason, String field, String detail) {
+        InvalidRequestException error = refusal(container("axles", axles));
+        assertEquals(List.of(reason, field, detail), List.of(error.reason(), error.field(), error.detail()));
+    }
+
+    private static Map<String, Object> withCatalogVersion(Object version) {
+        Map<String, Object> data = request();
+        data.put("catalog_versions_used", List.of(new LinkedHashMap<>(Map.of("catalog_id", "c", "version", version,
+                "effective_at", 0L, "resolved_at", 0L))));
+        return data;
+    }
+
+    @Test
+    void aCatalogVersionIsAnIntegerByValueAndOneEveryEngineHolds() {
+        for (Object version : List.of(new BigDecimal("2.0"), Long.MAX_VALUE)) {
+            Map<?, ?> echoed = (Map<?, ?>) ((List<?>) RequestPacker.pack(withCatalogVersion(version))
+                    .get("catalog_versions_used")).get(0);
+            assertEquals(version instanceof BigDecimal ? 2L : Long.MAX_VALUE, echoed.get("version"));
+        }
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> RequestPacker.pack(withCatalogVersion(BigInteger.TWO.pow(63))));
+        assertTrue(refused.getMessage().contains("catalog_versions_used[0].version must be <= 9223372036854775807"),
+                refused.getMessage());
     }
 
     private static Consumer<Map<String, Object>> item(String name, Object value) {

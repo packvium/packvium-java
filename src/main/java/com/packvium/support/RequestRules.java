@@ -390,6 +390,34 @@ public final class RequestRules {
         if (overhang != null) {
             palletOverhangLimit(container, overhang, where + "/pallet_overhang_limit", unit);
         }
+        // Last of the container fields, so an existing error always wins.
+        Object axles = container.get("axles");
+        if (axles != null) {
+            axles(axles, where + "/axles", unit, sideTicks(container.get("inner_dimensions"), unit)[0]);
+        }
+    }
+
+    /** The front and the rear axle, in that order, on the container's own length. O(1). */
+    private static void axles(Object raw, String field, String unit, long length) {
+        List<?> axles = listAt(raw, field);
+        if (axles.size() != 2) {
+            throw refuse("invalid_value", field, "must list exactly the front and the rear axle");
+        }
+        long[] positions = new long[2];
+        for (int index = 0; index < positions.length; index++) {
+            String at = field + "/" + index;
+            Map<?, ?> axle = objectAt(axles.get(index), at);
+            Object position = required(axle, "position", at);
+            measure(position, at + "/position", Kind.LENGTH, unit);
+            optionalMeasure(axle, "max_load", at, Kind.WEIGHT, WEIGHT_UNIT);
+            positions[index] = MeasureReading.ticks(position, Kind.LENGTH, unit);
+        }
+        if (positions[0] >= positions[1]) {
+            throw refuse("invalid_value", field, "must place the front axle nearer the origin than the rear axle");
+        }
+        if (positions[1] > length) {
+            throw refuse("invalid_value", field, "must lie within inner_dimensions length");
+        }
     }
 
     /**

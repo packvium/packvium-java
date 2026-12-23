@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.packvium.serialization.JsonReader;
+import com.packvium.serialization.RequestPacker;
 import com.packvium.unit.Weight;
+import com.packvium.validation.ResultValidator;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -111,5 +114,23 @@ class DomainTest {
     void metadataIsImmutable() {
         Item item = Item.builder("a", CUBE).metadata(Map.of("k", "v")).build();
         assertThrows(UnsupportedOperationException.class, () -> item.metadata().put("x", "y"));
+    }
+
+    /**
+     * Turned on its side the tray is no taller than its nesting height, or less than twice as
+     * short, so nothing can sink into it there and a lattice column is a plain stack.
+     */
+    @Test
+    void anItemTurnedShorterThanItsNestingHeightStacksPlainly() {
+        for (String side : List.of("25", "30", "50")) {
+            Object request = JsonReader.parse("""
+                    {"configuration": {"time_limit_ms": 60000},
+                     "items": [{"id": "tray", "quantity": 20, "nesting_height": "50",
+                                "dimensions": {"length": "%s", "width": "100", "height": "100"}}],
+                     "containers": [{"id": "box", "quantity": 1,
+                                     "inner_dimensions": {"length": "100", "width": "100", "height": "200"}}]}"""
+                    .formatted(side));
+            assertEquals(List.of(), ResultValidator.validate(request, RequestPacker.pack(request)), side);
+        }
     }
 }

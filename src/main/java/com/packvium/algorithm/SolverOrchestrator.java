@@ -7,6 +7,7 @@ import com.packvium.constraint.PlacementConstraint;
 import com.packvium.domain.Container;
 import com.packvium.domain.ItemInstance;
 import com.packvium.domain.PackedContainer;
+import com.packvium.domain.Placement;
 import com.packvium.domain.UnpackedItem;
 import com.packvium.extension.CandidateScorer;
 import com.packvium.extension.ContainerSelector;
@@ -37,6 +38,12 @@ public final class SolverOrchestrator {
     private static final String NEIGHBORHOOD = "neighborhood:";
     /** Beam width and candidates per item for the beam refinement of a winning late-type order. */
     private static final long LATE_TYPE_REFINEMENT_WIDTH = 4;
+    /**
+     * The most {@code items x containers} a block start after a complete lattice may scan.
+     * Every container a start opens walks the items still left, so the cost grows with items times
+     * containers; past this the lattice's own answer stands rather than spending the deadline.
+     */
+    private static final long BLOCK_START_SCAN_LIMIT = 2_000_000;
     private static final Set<String> SOLVER_NAMES = new LinkedHashSet<>(
             List.of("grid", "extreme_points", "homogeneous_blocks", "layer", "maximal_spaces", "exact_small"));
 
@@ -76,10 +83,14 @@ public final class SolverOrchestrator {
             Deadline deadline, List<PackedContainer> preloaded) {
         List<Start> starts = starts(items, config, containers);
         Optional<EffortBudget> budget = config.effortBudget();
+        Optional<Start> cutBlocks = Optional.empty();
         if (budget.isPresent() && budget.get().maxRestarts().isPresent()) {
-            starts = starts.subList(0, (int) Math.min(budget.get().maxRestarts().get(), starts.size()));
+            int kept = (int) Math.min(budget.get().maxRestarts().get(), starts.size());
+            cutBlocks = starts.subList(kept, starts.size()).stream()
+                    .filter(SolverOrchestrator::isAddedBlockStart).findFirst();
+            starts = new ArrayList<>(starts.subList(0, kept));
         }
-        PortfolioRun run = solveSequential(items, containers, config, deadline, starts, budget, preloaded);
+        PortfolioRun run = solveSequential(items, containers, config, deadline, starts, budget, preloaded, cutBlocks);
         return withoutABlockStartThatOnlyTies(run, starts, config);
     }
 
@@ -91,15 +102,12 @@ public final class SolverOrchestrator {
      */
     private static PortfolioRun withoutABlockStartThatOnlyTies(PortfolioRun run, List<Start> starts,
             PackingConfig config) {
-        if (starts.isEmpty()) {
-            return run;
-        }
-        Start last = starts.get(starts.size() - 1);
-        if (!(last.solver() instanceof HomogeneousBlockSolver blocks) || blocks.nodeLimit().isEmpty()) {
+        Optional<Start> addedStart = starts.stream().filter(SolverOrchestrator::isAddedBlockStart).findFirst();
+        if (addedStart.isEmpty()) {
             return run;
         }
         SolutionScorer scorer = ObjectiveRegistry.resolve(config.objective(), config);
-        String added = last.id();
+        String added = addedStart.get().id();
         SortKey bestOwn = null;
         for (RawSolution solution : run.solutions()) {
             if (solution.solverName().equals(added)) {
@@ -119,9 +127,40 @@ public final class SolverOrchestrator {
         return new PortfolioRun(kept, run.starts());
     }
 
+    /**
+     * Whether a start is the block start the portfolio adds ({@code blockStart}), which carries its
+     * own node bound, rather than one the profile or the caller named. O(1).
+     */
+    private static boolean isAddedBlockStart(Start start) {
+        return start.solver() instanceof HomogeneousBlockSolver blocks && blocks.nodeLimit().isPresent();
+    }
+
+    /**
+     * Whether the search ends at a complete lattice answer: where its score attains the
+     * request's lower bound on every key that decides what is shipped and what it costs. Without a
+     * bound nothing is proven. It also ends where the block start would scan past
+     * {@link #BLOCK_START_SCAN_LIMIT}, which settles the time and not the question. The answer is
+     * complete, so its instances are the request's and the bound is read from them:
+     * {@link ObjectiveBounds#forRequest}'s cost, plus O(n + c) to score the answer.
+     */
+    private static boolean latticeSettles(RawSolution solution, List<Container> containers, PackingConfig config) {
+        long placed = solution.containers().stream().mapToLong(PackedContainer::placementCount).sum();
+        if (placed * solution.containers().size() > BLOCK_START_SCAN_LIMIT) {
+            return true;
+        }
+        List<ItemInstance> instances = solution.containers().stream()
+                .flatMap(container -> container.latticeSummary().isPresent() ? container.latticeItems().stream()
+                        : container.placements().stream().map(Placement::instance))
+                .toList();
+        Optional<long[]> objectiveBound = ObjectiveBounds.forRequest(instances, containers, config.objective(), config);
+        return objectiveBound.isPresent() && ObjectiveBounds.attainsDecidingKeys(config.objective(),
+                ObjectiveRegistry.resolve(config.objective(), config).score(solution).components(),
+                objectiveBound.get());
+    }
+
     private PortfolioRun solveSequential(List<ItemInstance> items, List<Container> containers, PackingConfig config,
             Deadline deadline, List<Start> starts, Optional<EffortBudget> effortBudget,
-            List<PackedContainer> preloaded) {
+            List<PackedContainer> preloaded, Optional<Start> cutBlocks) {
         List<RawSolution> results = new ArrayList<>();
         Map<String, Start> completed = new HashMap<>();
         List<StartRecord> records = new ArrayList<>();
@@ -131,6 +170,7 @@ public final class SolverOrchestrator {
         for (long weight : weights) {
             weightLeft += weight;
         }
+        boolean onlyBlocksLeft = false;
         for (int position = 0; position < starts.size(); position++) {
             if (deadline.expired()) {
                 break;
@@ -139,6 +179,9 @@ public final class SolverOrchestrator {
             long weight = weights[position];
             long shareTotal = weightLeft;
             weightLeft -= weight;
+            if (onlyBlocksLeft && !isAddedBlockStart(start)) {
+                continue;
+            }
             if (isStaged(start)) {
                 Optional<Start> staged = staged(start, results, completed, config);
                 if (staged.isEmpty()) {
@@ -149,7 +192,7 @@ public final class SolverOrchestrator {
             SearchStats stats = new SearchStats();
             Deadline slice = startBudget(deadline, effortBudget, stats, shareTotal,
                     runsUnsliced(start) ? shareTotal : weight);
-            PackingConfig startConfig = startConfig(start.orderName(), config);
+            PackingConfig startConfig = startConfig(start, config);
             ContainerPlanner.Outcome outcome = acrossContainers(start.solver(), start.order(), containers, startConfig,
                     stats, slice, preloaded);
             // At most one limit is named, and only for a start that was cut: the effort budget only
@@ -163,15 +206,26 @@ public final class SolverOrchestrator {
             completed.put(start.id(), start);
             records.set(position, new StartRecord(start.id(), true, !outcome.reached(), outcome.reached(), false,
                     false));
-            // A single type's densest packing is the lattice just tried: once it placed everything,
-            // no default-scored start can do better, so the rest would only spend the deadline. That
-            // holds only when the lattice arithmetic really ran, and never for a custom
-            // scorer, which asks for a placement behaviour the lattice cannot honour.
+            // A complete lattice ends the search where it attains the request's bound, and elsewhere
+            // leaves the added block start alone to run: it can fill the strip a lattice leaves, and
+            // it is bounded. That holds only when the lattice arithmetic really ran
+            //, and never for a custom scorer, which asks for a placement behaviour the
+            // lattice cannot honour.
             if (outcome.dominantLattice() && unpacked.isEmpty() && customScorer.isEmpty()) {
-                break;
+                if (latticeSettles(results.get(results.size() - 1), containers, config)) {
+                    break;
+                }
+                onlyBlocksLeft = true;
+                // A restart budget cut the block start; the starts before it no longer run, so it
+                // takes the last slot. A budget of one has no slot left.
+                if (cutBlocks.isPresent() && starts.size() > 1) {
+                    starts.set(starts.size() - 1, cutBlocks.get());
+                    records.set(starts.size() - 1,
+                            new StartRecord(cutBlocks.get().id(), false, false, false, false, false));
+                }
             }
         }
-        return finishPortfolio(items, containers, deadline, results, records, preloaded);
+        return finishPortfolio(items, containers, config, deadline, results, records, preloaded);
     }
 
     private static boolean isStaged(Start start) {
@@ -257,8 +311,8 @@ public final class SolverOrchestrator {
                 : item).toList();
     }
 
-    private PortfolioRun finishPortfolio(List<ItemInstance> items, List<Container> containers, Deadline deadline,
-            List<RawSolution> results, List<StartRecord> records, List<PackedContainer> preloaded) {
+    private PortfolioRun finishPortfolio(List<ItemInstance> items, List<Container> containers, PackingConfig config,
+            Deadline deadline, List<RawSolution> results, List<StartRecord> records, List<PackedContainer> preloaded) {
         boolean globalDeadline = deadline.expired();
         List<StartRecord> finished = new ArrayList<>(records.stream()
                 .map(record -> record.withGlobalDeadline(globalDeadline)).toList());
@@ -266,7 +320,7 @@ public final class SolverOrchestrator {
         if (solutions.isEmpty()) {
             String fallbackId = "portfolio:fallback";
             List<UnpackedItem> unpacked = items.stream().map(item -> {
-                UnpackedReasons.Reason reason = reasons.reason(item, containers, true);
+                UnpackedReasons.Reason reason = reasons.reason(item, containers, config, true);
                 return new UnpackedItem(item, reason.code(), reason.details());
             }).toList();
             solutions.add(new RawSolution(fallbackId, preloaded, unpacked, new SearchStats(), true, false, false));
@@ -285,11 +339,11 @@ public final class SolverOrchestrator {
             chosen.forEach(order -> starts.add(new Start(solver, order.name(), order.order())));
         }
         // Last, so a restart budget drops it first and the profile's own starts keep theirs.
-        if (!orders.isEmpty()) {
-            blockStart(items, config, containers).ifPresent(
-                    blocks -> starts.add(new Start(blocks, orders.get(0).name(), orders.get(0).order())));
-        }
+        Optional<Start> added = orders.isEmpty() ? Optional.empty()
+                : blockStart(items, config, containers)
+                        .map(blocks -> new Start(blocks, orders.get(0).name(), orders.get(0).order()));
         if (config.containerPlanBeamWidth() <= 1 || config.profile() != SolverProfile.QUALITY) {
+            added.ifPresent(starts::add);
             return starts;
         }
         // Python's staging: every start greedy first, then per item type one
@@ -304,6 +358,7 @@ public final class SolverOrchestrator {
         Optional<Start> extreme = starts.stream().filter(start -> start.solver().name().equals("extreme_points"))
                 .findFirst();
         if (extreme.isEmpty()) {
+            added.ifPresent(staged::add);
             return staged;
         }
         TreeSet<String> itemTypes = new TreeSet<>(SortKey::compareCodePoints);
@@ -312,24 +367,27 @@ public final class SolverOrchestrator {
             staged.add(new Start(extreme.get().solver(), NEIGHBORHOOD + itemType, extreme.get().order()));
         }
         staged.add(new Start(extreme.get().solver(), "best:beam", extreme.get().order()));
+        added.ifPresent(staged::add);
         return staged;
     }
 
     /**
-     * The block start {@code fast} and {@code balanced} add to their own. Single-type
+     * The block start the portfolio adds to the profile's own. Single-type
      * blocks fill a carton load in milliseconds where a per-item search spends its whole budget, so
      * the low-latency profiles run them as one more start and let the score decide -- only where
      * the lattice can express the whole request, since a start that fell back to the per-item
-     * solver would repeat one already in the portfolio. One item type is the grid's case. O(n + c).
+     * solver would repeat one already in the portfolio. Every profile adds it to a request
+     * {@link GridSolver} takes: one lattice per container is not always the densest packing of a
+     * type that is not a cube, and the strip it leaves can hold turned copies. O(n + c).
      */
     private Optional<HomogeneousBlockSolver> blockStart(List<ItemInstance> items, PackingConfig config,
             List<Container> containers) {
-        boolean fast = config.profile() == SolverProfile.FAST;
-        if (!fast && config.profile() != SolverProfile.BALANCED || !config.solvers().isEmpty()) {
+        if (!config.solvers().isEmpty() || !customSolvers.isEmpty() || !customConstraints.isEmpty()) {
             return Optional.empty();
         }
-        if (!customSolvers.isEmpty() || !customConstraints.isEmpty()
-                || items.stream().map(item -> item.item().id()).distinct().count() < 2) {
+        boolean fungible = new GridSolver().supports(items);
+        boolean fast = config.profile() == SolverProfile.FAST;
+        if (!fast && config.profile() != SolverProfile.BALANCED && !fungible) {
             return Optional.empty();
         }
         // A lattice takes whichever type fills best; it cannot honour a caller's say over which item
@@ -337,8 +395,9 @@ public final class SolverOrchestrator {
         if (items.stream().map(item -> ItemOrdering.lead(item, config)).distinct().count() > 1) {
             return Optional.empty();
         }
-        // One enumeration, the one the objective ranks by: fast is latency-bound.
-        List<HomogeneousBlockSolver.Mode> modes = !fast ? HomogeneousBlockSolver.MODES
+        // fast is latency-bound, and where every item is the same box the most pieces are also the
+        // most volume: one enumeration, the one the objective ranks by.
+        List<HomogeneousBlockSolver.Mode> modes = !fast && !fungible ? HomogeneousBlockSolver.MODES
                 : List.of(config.objective().equals("maximum_volume") ? HomogeneousBlockSolver.Mode.VOLUME
                         : HomogeneousBlockSolver.Mode.COUNT);
         HomogeneousBlockSolver solver = new HomogeneousBlockSolver(List.of(), modes,
@@ -356,7 +415,12 @@ public final class SolverOrchestrator {
      * still carries {@code :late_} in its name, yet it is the one start meant to search wide, at
      * {@link #LATE_TYPE_REFINEMENT_WIDTH}.
      */
-    private static PackingConfig startConfig(String orderName, PackingConfig config) {
+    private static PackingConfig startConfig(Start start, PackingConfig config) {
+        String orderName = start.orderName();
+        if (config.profile() == SolverProfile.QUALITY && isAddedBlockStart(start)) {
+            // One plan, as balanced runs it by default: this start is there to be cheap.
+            return config.withSearchBounds(config.maxCandidatesPerItem(), 1, 1);
+        }
         boolean beam = orderName.endsWith(":beam");
         if (!beam && (orderName.endsWith(":greedy") || orderName.contains(":late_"))) {
             return config.withSearchBounds(1, 1, 1);

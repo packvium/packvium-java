@@ -18,7 +18,7 @@ JavaScript return a valid answer at or above the objective floor. The reference 
 Python package `packvium`; "the Python engine" in this README and in the API documentation means
 that package.
 
-> **Version 1.14.0.** This release corresponds to Packvium 1.14.0 in the other languages.
+> **Version 1.14.1.** This release corresponds to Packvium 1.14.1 in the other languages.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release
 > can still change what an answer reports -- 1.13.0 refuses a fractional number in a commerce
 > policy value or request context, and an execution plan whose ticks or scores are not exact
@@ -63,20 +63,20 @@ Maven:
 <dependency>
     <groupId>com.packvium</groupId>
     <artifactId>packvium</artifactId>
-    <version>1.14.0</version>
+    <version>1.14.1</version>
 </dependency>
 ```
 
 Gradle (Kotlin DSL):
 
 ```kotlin
-implementation("com.packvium:packvium:1.14.0")
+implementation("com.packvium:packvium:1.14.1")
 ```
 
 Gradle (Groovy DSL):
 
 ```groovy
-implementation 'com.packvium:packvium:1.14.0'
+implementation 'com.packvium:packvium:1.14.1'
 ```
 
 The jar has no dependencies of its own.
@@ -168,7 +168,8 @@ Every engine admits the same range, and refuses past it at the value's pointer:
 
 Every result has passed an independent validator that rechecks the placements against
 every rule. `result.score()` is a vector of exact integers compared lexicographically,
-lower is better; its first entry is always the number of items left unplaced.
+lower is better; its first entry is the number of items left unplaced, except under
+`maximum_volume`, where it is the share of the requested volume left behind.
 
 ## The JSON request API
 
@@ -1236,7 +1237,7 @@ Build the jar once, then run any example against it:
 
 ```bash
 mvn -q package -DskipTests
-java -cp target/packvium-1.14.0.jar examples/Checkout.java
+java -cp target/packvium-1.14.1.jar examples/Checkout.java
 ```
 
 ## Command line
@@ -1247,7 +1248,7 @@ and writes the result JSON to standard output:
 ```bash
 echo '{"items":[{"id":"box","quantity":8,"dimensions":{"length":"50","width":"50","height":"50"}}],
        "containers":[{"id":"carton","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}' \
-  | java -jar target/packvium-1.14.0.jar
+  | java -jar target/packvium-1.14.1.jar
 ```
 
 When a request is refused, the program exits with status 1 and prints the reason on
@@ -1301,8 +1302,8 @@ The Java port differs from the others in a few places:
 
 ## Versioning
 
-The Java port follows the Packvium release history one version at a time, and Java 1.14.0
-corresponds to Packvium 1.14.0.
+The Java port follows the Packvium release history one version at a time, and Java 1.14.1
+corresponds to Packvium 1.14.1.
 Python, PHP, Java, .NET and Go return identical results at the same version; Rust and
 JavaScript return a valid answer at or above the objective floor.
 A version is released only once the port passes that version's shared conformance tests.

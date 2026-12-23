@@ -130,6 +130,20 @@ class ApiTest {
         assertEquals("request.context[\"it's\"]: expected an exact integer", quoted.getMessage());
     }
 
+    /** An answer would let {@code not_in 5} allow everything; a rule nobody reaches changes nothing. */
+    @Test
+    void membershipInAValueThatHoldsNothingIsRefusedOnceReached() {
+        for (String operator : List.of("in", "not_in")) {
+            for (String value : List.of("5", "true")) {
+                CommerceInputException error = assertThrows(CommerceInputException.class,
+                        () -> decide(operator, value, "{\"f\":1}"));
+                assertEquals("document.policy_rules: an in/not_in predicate needs a list, object or string value",
+                        error.getMessage());
+                assertEquals("ok", decide(operator, value, "{}").get("status"));
+            }
+        }
+    }
+
     @Test
     void refusesAnIndexKeyedObjectWhereAnObjectBelongs() {
         CommerceInputException error = assertThrows(CommerceInputException.class,

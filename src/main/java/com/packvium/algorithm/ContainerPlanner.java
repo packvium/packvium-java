@@ -139,6 +139,10 @@ final class ContainerPlanner {
      * the objective's own score keeps the better, the first on a tie, so no answer costs more
      * than before. Twice the container-planning work, for this objective only: O(rounds * c * S)
      * as before, with a constant of two, plus O(p) to score each plan.
+     *
+     * <p>A limit that stops the second plan leaves the first one standing and marks the start as
+     * cut: with more budget the second might have cost less, and that flag is the only thing that
+     * tells the caller so.
      */
     Outcome greedy(SingleContainerSolver solver, List<ItemInstance> items, List<Container> containers,
             PackingConfig config, SearchStats stats, Deadline deadline, Opened opened) {
@@ -146,12 +150,12 @@ final class ContainerPlanner {
         if (!config.objective().equals("lowest_cost") || !(selector instanceof DefaultContainerSelector)) {
             return plan;
         }
-        if (plan.reached() || deadline.expired() || !projectedCostCanBeat(plan.packed(), containers)) {
+        if (plan.reached() || !projectedCostCanBeat(plan.packed(), containers)) {
             return plan;
         }
         Outcome projected = greedyPlan(solver, items, containers, config, stats, deadline, opened, true);
         if (projected.reached()) {
-            return plan;
+            return new Outcome(plan.packed(), plan.unpacked(), false, true, plan.dominantLattice());
         }
         ObjectiveScore first = planScore(plan.packed(), instances(plan.unpacked()), config);
         ObjectiveScore second = planScore(projected.packed(), instances(projected.unpacked()), config);

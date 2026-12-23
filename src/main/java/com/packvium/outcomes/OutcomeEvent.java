@@ -45,7 +45,8 @@ public record OutcomeEvent(String eventId, String decisionId, OutcomeEventType e
             throw new IllegalArgumentException("an event cannot supersede itself");
         }
         validatePayload(eventType, payload);
-        payload = Collections.unmodifiableMap(admitted(payload));
+        refuseNan(payload);
+        payload = admitted(payload);
     }
 
     /**
@@ -55,15 +56,47 @@ public record OutcomeEvent(String eventId, String decisionId, OutcomeEventType e
      * number past that range is kept as it was given, an integer as a {@code Long} or
      * {@code BigInteger} and a floating-point number as a {@code Double}, and two numbers are one
      * value when their exact values are equal ({@link #sameContent}): nothing is rounded, clamped or
-     * refused for its size (the owner's decision of 2026-12-19). O(fields).
+     * refused for its size (the owner's decision of 2026-12-19). Nested lists and maps
+     * are copied too: the caller keeps the ones it passed, and changing them must not rewrite a
+     * recorded event. O(payload).
      */
     private static Map<String, Object> admitted(Map<String, Object> payload) {
         Map<String, Object> admitted = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> field : payload.entrySet()) {
-            Object value = field.getValue();
-            admitted.put(field.getKey(), JsonValue.integer(value).<Object>map(whole -> whole).orElseGet(() -> exact(value)));
+        payload.forEach((name, value) -> admitted.put(name, admittedValue(value)));
+        return Collections.unmodifiableMap(admitted);
+    }
+
+    private static Object admittedValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((name, entry) -> copy.put(name, admittedValue(entry)));
+            return Collections.unmodifiableMap(copy);
         }
-        return admitted;
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(entry -> copy.add(admittedValue(entry)));
+            return Collections.unmodifiableList(copy);
+        }
+        return JsonValue.integer(value).<Object>map(whole -> whole).orElseGet(() -> exact(value));
+    }
+
+    /** A NaN equals nothing, itself included, so no redelivery of the event could ever match. */
+    private static void refuseNan(Map<String, Object> payload) {
+        payload.keySet().stream().sorted(SortKey::compareCodePoints).forEach(name -> {
+            if (holdsNan(payload.get(name))) {
+                throw new IllegalArgumentException("payload field " + PythonRepr.string(name) + " is not a number");
+            }
+        });
+    }
+
+    private static boolean holdsNan(Object value) {
+        if (value instanceof Double || value instanceof Float) {
+            return Double.isNaN(((Number) value).doubleValue());
+        }
+        if (value instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(OutcomeEvent::holdsNan);
+        }
+        return value instanceof List<?> list && list.stream().anyMatch(OutcomeEvent::holdsNan);
     }
 
     /**

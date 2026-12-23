@@ -86,6 +86,11 @@ public final class ObjectiveBounds {
             "shipping_cost", List.of(at(0), Term.BILLED_WEIGHT, at(1), at(3), at(4)),
             BilledBounds.LANDED, List.of(at(0), Term.LANDED_CHARGE, at(1), at(3), at(4)));
 
+    /**
+     * The keys that only rank packings of equal count and cost: unused volume and stack height.
+     */
+    private static final Set<KeySource> GEOMETRIC_TIE_BREAKS = Set.of(at(3), at(4));
+
     /** The objectives whose own key is what a carrier bills. */
     private static final Set<String> BILLED_OBJECTIVES = Set.of("shipping_cost", BilledBounds.LANDED);
 
@@ -342,6 +347,20 @@ public final class ObjectiveBounds {
             return 0;
         }
         return ceilDiv(requested.subtract(capacity.get()).multiply(BIG_PPM), requested).longValueExact();
+    }
+
+    /**
+     * Whether {@code score} meets {@code bound} on every key of the objective but the geometric
+     * tie-breaks: no search runs for those alone. At most five comparisons, O(1).
+     */
+    static boolean attainsDecidingKeys(String objective, List<Long> score, long[] bound) {
+        List<KeySource> order = OBJECTIVE_ORDERS.get(objective);
+        for (int index = 0; index < bound.length; index++) {
+            if (!GEOMETRIC_TIE_BREAKS.contains(order.get(index)) && score.get(index) > bound[index]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
