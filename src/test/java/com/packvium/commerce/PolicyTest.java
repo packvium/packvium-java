@@ -55,11 +55,11 @@ class PolicyTest {
     }
 
     @Test
-    void listEqualsTheObjectSpellingItsIndices() {
+    void listIsNotTheObjectSpellingItsIndices() {
         Map<String, Object> indexed = new LinkedHashMap<>();
         indexed.put("0", 1L);
         indexed.put("1", 2L);
-        assertTrue(equalsTo(List.of(1L, 2L)).matches(Map.of("flag", indexed)));
+        assertFalse(equalsTo(List.of(1L, 2L)).matches(Map.of("flag", indexed)));
         assertFalse(equalsTo(Map.of("a", 1L)).matches(Map.of("flag", Map.of("b", 1L))));
     }
 

@@ -260,7 +260,7 @@ final class ContainerPlanner {
      * made-to-measure trial carries its fabricated box, so the key prices the box that ships,
      * never the machine maximum the loop declared.
      */
-    private SortKey roundScore(SingleContainerSolution one, int remainingCount, PackingConfig config,
+    SortKey roundScore(SingleContainerSolution one, int remainingCount, PackingConfig config,
             boolean projectedCost) {
         Container container = one.state().container;
         boolean billed = config.objective().equals("shipping_cost")
@@ -300,14 +300,14 @@ final class ContainerPlanner {
     }
 
     /** One container's trial for a round, and how many single-container solves it spent. */
-    private record Solved(SingleContainerSolution solution, long solves) {
+    record Solved(SingleContainerSolution solution, long solves) {
     }
 
     /**
      * A declared container is one solve; a made-to-measure one runs the rung chain and returns
      * its trial already fabricated; a pallet's frame packs its deck first.
      */
-    private Solved trial(SingleContainerSolver solver, Container container, long sequence, List<ItemInstance> items,
+    Solved trial(SingleContainerSolver solver, Container container, long sequence, List<ItemInstance> items,
             PackingConfig config, SearchStats stats, Deadline deadline) {
         if (container.madeToMeasure().isPresent()) {
             return madeToMeasureTrial(solver, container, sequence, items, config, stats, deadline);
@@ -559,7 +559,7 @@ final class ContainerPlanner {
         return planScore(plan.packed(), remaining, config);
     }
 
-    private static ObjectiveScore planScore(List<PackedContainer> packed, List<ItemInstance> remaining,
+    static ObjectiveScore planScore(List<PackedContainer> packed, List<ItemInstance> remaining,
             PackingConfig config) {
         List<UnpackedItem> unpacked = remaining.stream()
                 .map(item -> new UnpackedItem(item, "search_exhausted", List.of())).toList();

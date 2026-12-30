@@ -1,18 +1,16 @@
 package com.packvium.commerce;
 
-import com.packvium.support.PhpArrays;
 import com.packvium.support.SortKey;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
- * PHP's {@code json_encode} of a key-sorted result, with {@code JSON_UNESCAPED_SLASHES |
- * JSON_UNESCAPED_UNICODE}, reproduced byte for byte. {@link com.packvium.serialization.JsonWriter}
- * is not reused because PHP spells backspace and form feed as {@code \b}/{@code \f} and
- * still escapes U+2028/U+2029 under that flag set, and its empty object is {@code []}.
- * O(n log n) in the document size, for the key sorts.
+ * The one byte-comparable spelling of a commerce result: sorted keys, no padding, and only
+ * the quote, the backslash and the control characters escaped, as every engine writes it.
+ * {@link com.packvium.serialization.JsonWriter} is not reused because it spells backspace and
+ * form feed otherwise. O(n log n) in the document size, for the key sorts.
  */
 final class CanonicalJson {
     private CanonicalJson() {
@@ -41,42 +39,22 @@ final class CanonicalJson {
         }
     }
 
-    /** ksort(SORT_STRING), after which a 0..n-1 keyed object is a list to PHP. */
+    /** Members in code-point order of their names. O(n log n). */
     private static void appendObject(StringBuilder out, Map<?, ?> object) {
-        List<String> names = new ArrayList<>();
-        for (Object key : object.keySet()) {
-            names.add(key.toString());
-        }
-        names.sort(SortKey::compareCodePoints);
-        List<Object> sortedValues = new ArrayList<>(names.size());
-        for (String name : names) {
-            sortedValues.add(object.get(name));
-        }
-        if (isIndexSequence(names)) {
-            appendArray(out, sortedValues);
-            return;
-        }
+        Map<String, Object> members = new TreeMap<>(SortKey::compareCodePoints);
+        object.forEach((name, value) -> members.put(name.toString(), value));
         out.append('{');
-        for (int index = 0; index < names.size(); index++) {
-            if (index > 0) {
+        boolean first = true;
+        for (Map.Entry<String, Object> member : members.entrySet()) {
+            if (!first) {
                 out.append(',');
             }
-            appendString(out, names.get(index));
+            first = false;
+            appendString(out, member.getKey());
             out.append(':');
-            append(out, sortedValues.get(index));
+            append(out, member.getValue());
         }
         out.append('}');
-    }
-
-    /** PHP's array_is_list over sorted keys; true for no keys, so {} encodes as []. */
-    private static boolean isIndexSequence(List<String> names) {
-        for (int index = 0; index < names.size(); index++) {
-            String name = names.get(index);
-            if (!PhpArrays.isIntegerKey(name) || Long.parseLong(name) != index) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static void appendArray(StringBuilder out, List<?> array) {
@@ -102,8 +80,6 @@ final class CanonicalJson {
                 case '\n' -> out.append("\\n");
                 case '\r' -> out.append("\\r");
                 case '\t' -> out.append("\\t");
-                case ' ' -> out.append("\\u2028");
-                case ' ' -> out.append("\\u2029");
                 default -> appendCharacter(out, text, index, character);
             }
         }

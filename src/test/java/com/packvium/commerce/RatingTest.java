@@ -118,13 +118,11 @@ class RatingTest {
     }
 
     @Test
-    void refusesAnIntegerLikeAccessorialIdAsPhpDoes() {
+    void pricesAnAccessorialWhoseIdSpellsAnInteger() {
         CarrierRegistry carriers = new CarrierRegistry();
-        Map<String, AccessorialCharge> accessorials = new LinkedHashMap<>();
-        accessorials.put("5", AccessorialCharge.flat("5", 1));
-        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> carriers.publish("a", "g", 0, 1000, Map.of("z", 1L), 0, 0, accessorials));
-        assertEquals("accessorials key must match its own accessorial_id: 5", refused.getMessage());
+        carriers.publish("a", "g", 0, 1000, Map.of("z", 1L), 0, 0, Map.of("5", AccessorialCharge.flat("5", 7)));
+        RateBreakdown priced = carriers.rateWithVersion("a", "g", 1, new RatingRequest("z", 1, 1, List.of("5")));
+        assertEquals(List.of(Map.entry("5", 7L)), priced.accessorialChargesMinor());
     }
 
     @Test

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * The request schema's rules, walked over the decoded JSON before any model is built.
@@ -639,19 +640,23 @@ public final class RequestRules {
 
     /**
      * Every item's weight times its quantity, plus the heaviest tare, against
-     * {@link #MAX_WEIGHT_TICKS}: no container's gross weight can pass it. Shared with the object
-     * path. O(items + containers).
+     * {@link #MAX_WEIGHT_TICKS}: no container's gross weight can pass it. O(items + containers).
      */
     public static void totalWeightTicks(List<long[]> weightsAndQuantities, List<Long> tares) {
+        totalWeight(weightsAndQuantities, tares.stream().map(BigInteger::valueOf));
+    }
+
+    /**
+     * {@link #totalWeightTicks} over exact tares: a made-to-measure container's is its largest
+     * box's, which can pass a {@code long}. Shared with the object path.
+     */
+    static void totalWeight(List<long[]> weightsAndQuantities, Stream<BigInteger> tares) {
         BigInteger total = BigInteger.ZERO;
         for (long[] entry : weightsAndQuantities) {
             total = total.add(BigInteger.valueOf(entry[0]).multiply(BigInteger.valueOf(entry[1])));
         }
-        long heaviest = 0;
-        for (long tare : tares) {
-            heaviest = Math.max(heaviest, tare);
-        }
-        if (total.add(BigInteger.valueOf(heaviest)).compareTo(MAX_WEIGHT_TICKS) > 0) {
+        BigInteger heaviest = tares.reduce(BigInteger.ZERO, BigInteger::max);
+        if (total.add(heaviest).compareTo(MAX_WEIGHT_TICKS) > 0) {
             throw refuse("above_maximum", "/items",
                     "must weigh at most " + MAX_WEIGHT_TICKS + " ticks in all, with the heaviest tare");
         }
@@ -669,11 +674,7 @@ public final class RequestRules {
             weights.add(new long[] {weightOrZero(item, "weight"),
                     quantity == null ? 1 : JsonValue.integer(quantity).orElseThrow()});
         }
-        List<Long> tares = new ArrayList<>(containers.size());
-        for (Object raw : containers) {
-            tares.add(weightOrZero((Map<?, ?>) raw, "tare_weight"));
-        }
-        totalWeightTicks(weights, tares);
+        totalWeight(weights, containers.stream().map(raw -> heaviestTare((Map<?, ?>) raw, unit)));
     }
 
     /**
@@ -785,7 +786,31 @@ public final class RequestRules {
         }
         return new BilledWeight.Container(quantity == null ? Optional.empty() : JsonValue.integer(quantity),
                 sideTicks(container.get("inner_dimensions"), unit), outer, overhangLength, overhangWidth,
-                weightOrZero(container, "tare_weight"));
+                heaviestTare(container, unit).longValueExact());
+    }
+
+    /**
+     * What the largest box a machine cuts weighs empty: the declared tare plus its board at
+     * {@code rate} ticks per square metre, rounded up. Weight grows with every side, so the machine
+     * maximum bounds every box it cuts. O(1).
+     */
+    static BigInteger largestBoxTare(long rate, long declaredTare, Sides largest) {
+        return BigInteger.valueOf(declaredTare)
+                .add(MadeToMeasure.perSquareMetre(rate, MadeToMeasure.surfaceArea(largest)));
+    }
+
+    /**
+     * The most one container of this type can weigh empty, in ticks: its declared tare, and with a
+     * machine the board of its largest box as well. O(1).
+     */
+    private static BigInteger heaviestTare(Map<?, ?> container, String unit) {
+        long declared = weightOrZero(container, "tare_weight");
+        if (!(container.get("made_to_measure") instanceof Map<?, ?> machine)) {
+            return BigInteger.valueOf(declared);
+        }
+        long[] inner = sideTicks(container.get("inner_dimensions"), unit);
+        return largestBoxTare(weightOrZero(machine, "tare_per_square_metre"), declared,
+                new Sides(inner[0], inner[1], inner[2]));
     }
 
     private static ContainerMoney containerMoney(Map<?, ?> container, String unit) {

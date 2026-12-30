@@ -59,8 +59,8 @@ public final class RequestObjects {
         }
         RequestRules.requireUniqueIds(containers.stream().map(Container::id).toList(), "containers");
         routesBesidePallets(items, containers);
-        RequestRules.totalWeightTicks(items.stream().map(item -> new long[] {item.weight().ticks(), item.quantity()}).toList(),
-                containers.stream().map(container -> container.tareWeight().ticks()).toList());
+        RequestRules.totalWeight(items.stream().map(item -> new long[] {item.weight().ticks(), item.quantity()}).toList(),
+                containers.stream().map(RequestObjects::heaviestTare));
         RequestRules.totalMoneyMinor(
                 items.stream().map(item -> BigInteger.valueOf(item.quantity())).reduce(BigInteger.ZERO, BigInteger::add),
                 containers.stream().map(RequestObjects::containerMoney).toList());
@@ -97,7 +97,16 @@ public final class RequestObjects {
         long overhangLength = container.palletOverhangLimit().map(limit -> limit.length().ticks()).orElse(0L);
         long overhangWidth = container.palletOverhangLimit().map(limit -> limit.width().ticks()).orElse(0L);
         return new BilledWeight.Container(container.quantity(), inner, outer, overhangLength, overhangWidth,
-                container.tareWeight().ticks());
+                heaviestTare(container).longValueExact());
+    }
+
+    /** The declared tare, or with a machine its largest box's, as the JSON rules read it. */
+    private static BigInteger heaviestTare(Container container) {
+        long declared = container.tareWeight().ticks();
+        return container.madeToMeasure()
+                .map(machine -> RequestRules.largestBoxTare(machine.tarePerSquareMetre(), declared,
+                        Sides.of(container.innerDimensions())))
+                .orElse(BigInteger.valueOf(declared));
     }
 
     private static long[] ticksOf(Dimensions box) {

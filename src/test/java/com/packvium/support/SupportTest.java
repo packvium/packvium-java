@@ -1,8 +1,10 @@
 package com.packvium.support;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.packvium.unit.Length;
 import com.packvium.unit.Rounding;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -60,18 +62,36 @@ class SupportTest {
     }
 
     /**
-     * Past 64 significant digits a run of digits reads as 10^64, as the reference reads it, so
-     * 2 x 10^70 over 10^70 is one millimetre and a million digits cost no quadratic parse.
+     * Past 64 significant digits a whole number reads as 10^64, as the reference reads it, so a
+     * million digits cost no quadratic parse.
      */
     @Test
     void longDigitRunsSaturateAtSixtyFourSignificantDigits() {
-        String twice = "2" + "0".repeat(70);
-        String once = "1" + "0".repeat(70);
-        assertEquals(BigInteger.valueOf(16_000),
-                RationalParser.exactScaled(twice + "/" + once, 16_000, Rounding.NEAREST).magnitude());
         assertEquals(BigInteger.valueOf(32_000),
                 RationalParser.exactScaled("0".repeat(100) + "2", 16_000, Rounding.NEAREST).magnitude());
         assertEquals(BigInteger.TEN.pow(64).multiply(BigInteger.valueOf(16_000)),
                 RationalParser.exactScaled("7".repeat(1_000_000), 16_000, Rounding.NEAREST).magnitude());
+    }
+
+    /** Capping each side at 64 digits before the division read 5 mm as 1 mm. */
+    @Test
+    void aFractionWithLongSidesIsReadAsItsValue() {
+        assertEquals(32_000, Length.parse(fraction("2", 63, "1", 63)).ticks());
+        assertEquals(80_000, Length.parse(fraction("5", 64, "1", 64)).ticks());
+        assertEquals(32_000, Length.parse(fraction("2", 70, "1", 70)).ticks());
+        assertEquals(50_000, Length.parse(fraction("5", 64, "1", 60) + " ticks").ticks());
+        assertEquals(0, Length.parse(fraction("9", 59, "9", 64)).ticks());
+        assertEquals(24_000, Length.parse("1 " + fraction("1", 70, "2", 70)).ticks());
+        assertEquals(2, Length.parse(fraction("15", 70, "1", 71) + " ticks").ticks());
+        assertEquals(32_000, Length.parse(fraction("2", 4299, "1", 4299)).ticks());
+        assertEquals(0, Length.parse(fraction("1", 0, "1", 5000)).ticks());
+        assertEquals(0, Length.parse(fraction("0", 0, "1", 5000)).ticks());
+        for (String text : List.of(fraction("2", 4300, "1", 4300), "1 " + fraction("1", 4300, "2", 4300))) {
+            assertThrows(ObjectRefusal.class, () -> Length.parse(text));
+        }
+    }
+
+    private static String fraction(String top, int topZeros, String bottom, int bottomZeros) {
+        return top + "0".repeat(topZeros) + "/" + bottom + "0".repeat(bottomZeros);
     }
 }

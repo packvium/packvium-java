@@ -4,6 +4,23 @@ What changed in `com.packvium:packvium` on Maven Central, release by release. Th
 follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0]
+
+Answers every request the way Packvium 1.15.0 does in the other languages. No API change.
+
+- **Fixed:** an order whose `effort_budget` ran out is finished by one bounded step instead of left with units
+  behind.
+- **Fixed:** a fraction with more than 64 digits on a side is read as its value.
+- **Fixed:** commerce prices zones and accessorials whose names are numbers, and accepts a context field
+  named `"0"`.
+- **Changed:** commerce tells `{}` from `[]` and refuses one in place of the other. A policy predicate no longer
+  takes an object keyed `"0"` to `"n-1"` for a list.
+- **Changed:** commerce writes U+2028 and U+2029 literally in the canonical output, so a stored result that
+  holds one gets other bytes.
+- **Changed:** an execution plan reads `12.0` as 12.
+- **Changed:** the board of a made-to-measure box counts in the weight ceiling of 2^63 − 1 ticks. A
+  request past it is refused by name.
+
 ## [1.14.1]
 
 Answers every request the way Packvium 1.14.1 does in the other languages. No API change.

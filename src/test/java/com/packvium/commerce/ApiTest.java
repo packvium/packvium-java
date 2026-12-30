@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** Canonical outputs and messages were taken from the PHP port at tag v1.0.0. */
+/** Canonical outputs and messages were taken from the reference engine. */
 class ApiTest {
     private static final String TARIFFS = "{\"tariffs\":[{\"carrier_id\":\"acme\",\"service_id\":\"ground\","
             + "\"versions\":[{\"effective_at\":0,\"dimensional_weight_divisor\":5000,"
@@ -37,7 +37,7 @@ class ApiTest {
                 + "\"service_id\":\"ground\",\"as_of\":5,\"zone\":\"a\\u2028b\\b\",\"actual_weight_g\":1,"
                 + "\"volume_mm3\":1}"));
         assertEquals("{\"api_version\":1,\"error\":{\"code\":\"unavailable_zone\",\"fields\":{\"carrier_id\":\"acme\","
-                + "\"service_id\":\"ground\",\"tariff_version\":1,\"zone\":\"a\\u2028b\\b\"}},\"status\":\"rejected\"}",
+                + "\"service_id\":\"ground\",\"tariff_version\":1,\"zone\":\"a\u2028b\\b\"}},\"status\":\"rejected\"}",
                 Commerce.canonicalJson(result));
     }
 
@@ -144,20 +144,27 @@ class ApiTest {
         }
     }
 
+    /**: keys that spell 0..n-1 do not make an object a list. */
     @Test
-    void refusesAnIndexKeyedObjectWhereAnObjectBelongs() {
-        CommerceInputException error = assertThrows(CommerceInputException.class,
-                () -> Commerce.evaluatePolicy(json("{}"), json("{\"scope\":\"customer\",\"as_of\":0,"
-                        + "\"context\":{\"0\":1}}")));
-        assertEquals("request.context: expected an object", error.getMessage());
+    void readsAnObjectKeyedByConsecutiveIntegersAsAnObject() {
+        assertEquals("ok", decide("equals", "1", "{\"0\":1}").get("status"));
+        String allowed = "{\"api_version\":1,\"decision\":{\"allowed\":true,\"citation\":null,"
+                + "\"scope\":\"hazmat\"},\"status\":\"ok\"}";
+        assertEquals(allowed, Commerce.canonicalJson(decide("equals", "{\"0\":1}", "{\"f\":[1]}")));
+        assertEquals(allowed, Commerce.canonicalJson(decide("equals", "{}", "{\"f\":[]}")));
+        assertEquals(allowed, Commerce.canonicalJson(decide("in", "{\"0\":7}", "{\"f\":7}")));
     }
 
     @Test
-    void acceptsAnEmptyObjectWhereAListBelongs() {
-        Map<String, Object> result = Commerce.evaluatePolicy(json("{\"policy_rules\":{}}"),
-                json("{\"scope\":\"customer\",\"as_of\":0,\"context\":[]}"));
-        assertEquals("{\"api_version\":1,\"decision\":{\"allowed\":true,\"citation\":null,\"scope\":\"customer\"},"
-                + "\"status\":\"ok\"}", Commerce.canonicalJson(result));
+    void tellsAnEmptyObjectFromAnEmptyList() {
+        CommerceInputException list = assertThrows(CommerceInputException.class,
+                () -> Commerce.evaluatePolicy(json("{\"policy_rules\":{}}"),
+                        json("{\"scope\":\"customer\",\"as_of\":0,\"context\":{}}")));
+        assertEquals("document.policy_rules: expected a list", list.getMessage());
+        CommerceInputException object = assertThrows(CommerceInputException.class,
+                () -> Commerce.evaluatePolicy(json("{}"),
+                        json("{\"scope\":\"customer\",\"as_of\":0,\"context\":[]}")));
+        assertEquals("request.context: expected an object", object.getMessage());
     }
 
     @Test
@@ -176,7 +183,7 @@ class ApiTest {
     }
 
     @Test
-    void encodesAnEmptyObjectAsPhpDoes() {
-        assertEquals("{\"a\":[],\"b\":[1]}", Commerce.canonicalJson(Map.of("b", List.of(1L), "a", Map.of())));
+    void encodesAnEmptyObjectAsAnObject() {
+        assertEquals("{\"a\":{},\"b\":[1]}", Commerce.canonicalJson(Map.of("b", List.of(1L), "a", Map.of())));
     }
 }

@@ -92,7 +92,7 @@ final class UnpackedReasons {
     }
 
     /** How many containers of each template a layout opened. O(P). */
-    private static Map<String, Long> openedByType(List<PackedContainer> packed) {
+    static Map<String, Long> openedByType(List<PackedContainer> packed) {
         Map<String, Long> opened = new HashMap<>();
         packed.forEach(container -> opened.merge(container.container().id(), 1L, Long::sum));
         return opened;

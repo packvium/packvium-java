@@ -14,6 +14,13 @@ public final class RationalParser {
     private static final String OUT_OF_RANGE = "Scaled unit value exceeds integer range";
     private static final int SIGNIFICANT_DIGITS = 64;
     private static final BigInteger SATURATED = BigInteger.TEN.pow(SIGNIFICANT_DIGITS);
+    /** The longest side of a fraction read exactly: what Python's {@code int} converts. */
+    private static final int MAX_FRACTION_DIGITS = 4_300;
+    /**
+     * Sides whose lengths differ by more digits than this name a value past every maximum, or one
+     * that rounds to no tick, in every unit: the largest multiplier has ten digits.
+     */
+    private static final int DECISIVE_DIGIT_GAP = 40;
 
     private RationalParser() {
     }
@@ -49,8 +56,8 @@ public final class RationalParser {
      * The ticks of a written amount whose digits or product pass a {@code long}, exactly:
      * {@link #parse} and {@link #scaled}'s grammar and rounding over unbounded integers, so a vast
      * fraction that names a small tick count reads as the reference reads it. Called only once the
-     * 64-bit path has overflowed, so an ordinary measure never allocates. Each run of digits is
-     * read only to its 64th significant digit, so O(length of the text).
+     * 64-bit path has overflowed, so an ordinary measure never allocates. O(length of the text),
+     * but for the sides of a fraction {@link #sides} reads exactly, which are bounded.
      */
     public static ExactTicks exactScaled(String value, long multiplier, Rounding rounding) {
         String text = normalised(value);
@@ -61,11 +68,13 @@ public final class RationalParser {
         Matcher simple = SIMPLE.matcher(text);
         Matcher decimal = DECIMAL.matcher(text);
         if (mixed.matches()) {
-            denominator = exactDenominator(mixed.group(3));
-            numerator = significant(unsigned(mixed.group(1))).multiply(denominator).add(significant(mixed.group(2)));
+            BigInteger[] sides = sides(mixed.group(2), mixed.group(3));
+            denominator = sides[1];
+            numerator = significant(unsigned(mixed.group(1))).multiply(denominator).add(sides[0]);
         } else if (simple.matches()) {
-            denominator = exactDenominator(simple.group(2));
-            numerator = significant(unsigned(simple.group(1)));
+            BigInteger[] sides = sides(unsigned(simple.group(1)), simple.group(2));
+            denominator = sides[1];
+            numerator = sides[0];
         } else if (decimal.matches()) {
             String fraction = decimal.group(3) == null ? "" : decimal.group(3);
             if (fraction.length() > MAX_FRACTIONAL_DIGITS) {
@@ -97,12 +106,38 @@ public final class RationalParser {
         return Text.trim(value).replace('\u00a0', ' ');
     }
 
-    private static BigInteger exactDenominator(String text) {
-        BigInteger denominator = significant(text);
-        if (denominator.signum() <= 0) {
+    /**
+     * The numerator and denominator of a written fraction, whose quotient is the value's own: a
+     * quotient of two numbers each capped by {@link #significant} is not the capped quotient.
+     */
+    private static BigInteger[] sides(String numerator, String denominator) {
+        int top = numerator.length() - leadingZeros(numerator);
+        int bottom = denominator.length() - leadingZeros(denominator);
+        if (bottom == 0) {
             throw new IllegalArgumentException("Fraction denominator must be positive");
         }
-        return denominator;
+        int longer = Math.max(top, bottom);
+        if (top == 0 || longer <= SIGNIFICANT_DIGITS) {
+            return new BigInteger[] {significant(numerator), significant(denominator)};
+        }
+        if (Math.abs(top - bottom) > DECISIVE_DIGIT_GAP) {
+            return top > bottom
+                    ? new BigInteger[] {SATURATED, BigInteger.ONE}
+                    : new BigInteger[] {BigInteger.ONE, SATURATED};
+        }
+        if (longer > MAX_FRACTION_DIGITS) {
+            throw new ObjectRefusal("wrong_type",
+                    "a fraction has more than " + MAX_FRACTION_DIGITS + " digits on a side");
+        }
+        return new BigInteger[] {new BigInteger(numerator), new BigInteger(denominator)};
+    }
+
+    private static int leadingZeros(String digits) {
+        int zeros = 0;
+        while (zeros < digits.length() && digits.charAt(zeros) == '0') {
+            zeros++;
+        }
+        return zeros;
     }
 
     /**
@@ -111,10 +146,7 @@ public final class RationalParser {
      * would cost time quadratic in its length. Leading zeros are not significant. O(length).
      */
     private static BigInteger significant(String digits) {
-        int first = 0;
-        while (first < digits.length() - 1 && digits.charAt(first) == '0') {
-            first++;
-        }
+        int first = Math.min(leadingZeros(digits), digits.length() - 1);
         if (digits.length() - first > SIGNIFICANT_DIGITS) {
             return SATURATED;
         }
