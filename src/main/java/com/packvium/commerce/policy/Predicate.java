@@ -1,7 +1,6 @@
 package com.packvium.commerce.policy;
 
-import com.packvium.support.PhpArrays;
-import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,7 +53,7 @@ public record Predicate(PolicyScope scope, String field, PolicyOperator operator
     }
 
     /**
-     * Structural equality over JSON values, matching the PHP engine's
+     * Structural equality over JSON values, matching the other engines'
      * semantics exactly -- including that a boolean equals the integer it stands for,
      * which is the one place a naive equality would disagree and quietly change a decision.
      */
@@ -65,8 +64,11 @@ public record Predicate(PolicyScope scope, String field, PolicyOperator operator
             }
             return (left instanceof Long || right instanceof Long) && asInteger(left) == asInteger(right);
         }
-        if (PhpArrays.isArray(left) && PhpArrays.isArray(right)) {
-            return equalArrays(left, right);
+        if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
+            return equalLists(leftList, rightList);
+        }
+        if (left instanceof Map<?, ?> leftObject && right instanceof Map<?, ?> rightObject) {
+            return equalObjects(leftObject, rightObject);
         }
         if (left instanceof Long leftNumber && right instanceof Long rightNumber) {
             return leftNumber.equals(rightNumber);
@@ -77,43 +79,33 @@ public record Predicate(PolicyScope scope, String field, PolicyOperator operator
         return left == null && right == null;
     }
 
-    /**
-     * Two lists, or two objects, of the same size with equal values under each key; an object's
-     * key order does not matter. O(n) per level, plus one hash map of the right side's keys.
-     */
-    private static boolean equalArrays(Object left, Object right) {
-        if (PhpArrays.count(left) != PhpArrays.count(right) || PhpArrays.isList(left) != PhpArrays.isList(right)) {
+    private static boolean equalLists(List<?> left, List<?> right) {
+        if (left.size() != right.size()) {
             return false;
         }
-        Map<Object, Object> rightByKey = byKey(right);
-        List<Object> keys = PhpArrays.keys(left);
-        List<Object> values = PhpArrays.values(left);
-        for (int index = 0; index < keys.size(); index++) {
-            Object key = keys.get(index);
-            if (!rightByKey.containsKey(key) || !equalValues(values.get(index), rightByKey.get(key))) {
+        Iterator<?> others = right.iterator();
+        for (Object entry : left) {
+            if (!equalValues(entry, others.next())) {
                 return false;
             }
         }
         return true;
     }
 
-    /** The array's values under its keys as PHP holds them. O(n). */
-    private static Map<Object, Object> byKey(Object array) {
-        Map<Object, Object> entries = new HashMap<>();
-        List<Object> keys = PhpArrays.keys(array);
-        List<Object> values = PhpArrays.values(array);
-        for (int index = 0; index < keys.size(); index++) {
-            entries.put(keys.get(index), values.get(index));
+    /** The same keys with equal values; key order does not matter. O(n) per level. */
+    private static boolean equalObjects(Map<?, ?> left, Map<?, ?> right) {
+        if (left.size() != right.size()) {
+            return false;
         }
-        return entries;
+        for (Map.Entry<?, ?> member : left.entrySet()) {
+            if (!right.containsKey(member.getKey()) || !equalValues(member.getValue(), right.get(member.getKey()))) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    /** A string key as PHP stores it: an integer when it spells one. */
-    private static Object phpKey(String key) {
-        return PhpArrays.isIntegerKey(key) ? (Object) Long.parseLong(key) : key;
-    }
-
-    /** Only reached with one Long and one Boolean, as PHP's (int) cast is there. */
+    /** Only reached with one Long and one Boolean. */
     private static long asInteger(Object value) {
         if (value instanceof Boolean flag) {
             return flag ? 1 : 0;
@@ -125,14 +117,14 @@ public record Predicate(PolicyScope scope, String field, PolicyOperator operator
         if (haystack instanceof String text) {
             return needle instanceof String fragment && (fragment.isEmpty() || text.contains(fragment));
         }
-        if (!PhpArrays.isArray(haystack)) {
+        if (haystack instanceof Map<?, ?> object) {
+            // An object holds its keys: a string names one, and nothing else is a key.
+            return needle instanceof String key && object.containsKey(key);
+        }
+        if (!(haystack instanceof List<?> list)) {
             throw new UnsupportedPredicateException("an in/not_in predicate needs a list, object or string value");
         }
-        if (!PhpArrays.isList(haystack)) {
-            // An object holds its keys: a string names one, and nothing else is a key.
-            return needle instanceof String key && PhpArrays.keys(haystack).contains(phpKey(key));
-        }
-        for (Object candidate : PhpArrays.values(haystack)) {
+        for (Object candidate : list) {
             if (equalValues(candidate, needle)) {
                 return true;
             }

@@ -2,7 +2,6 @@ package com.packvium.commerce;
 
 import com.packvium.commerce.catalog.CatalogException;
 import com.packvium.support.JsonValue;
-import com.packvium.support.PhpArrays;
 import com.packvium.support.PythonRepr;
 import com.packvium.commerce.policy.PolicyException;
 import com.packvium.support.SortKey;
@@ -22,9 +21,6 @@ import java.util.function.Supplier;
  * field rather than bisecting the payload. Nothing here interprets a value's meaning --
  * the models keep the one definition of what is valid, and model() only re-labels their
  * own validation for the API boundary.
- *
- * <p>Container checks follow PHP's single array type (see {@link PhpArrays}): an empty
- * object or list passes as either, and an object keyed 0..n-1 is a list.
  */
 public final class Shape {
     private Shape() {
@@ -39,10 +35,7 @@ public final class Shape {
     }
 
     public static Map<String, Object> map(Object value, String path) {
-        if (value instanceof List<?> list && list.isEmpty()) {
-            return new LinkedHashMap<>();
-        }
-        if (!(value instanceof Map<?, ?> object) || (!object.isEmpty() && PhpArrays.isList(object))) {
+        if (!(value instanceof Map<?, ?> object)) {
             throw fail(path, "expected an object");
         }
         Map<String, Object> members = new LinkedHashMap<>();
@@ -53,10 +46,10 @@ public final class Shape {
     }
 
     public static List<Object> listOf(Object value, String path) {
-        if (!PhpArrays.isList(value)) {
+        if (!(value instanceof List<?> list)) {
             throw fail(path, "expected a list");
         }
-        return PhpArrays.values(value);
+        return new ArrayList<>(list);
     }
 
     public static long integer(Object value, String path) {

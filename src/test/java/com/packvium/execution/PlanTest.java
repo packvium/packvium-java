@@ -235,7 +235,7 @@ class PlanTest {
         // A LinkedHashMap, because a JSON null is one of the keys.
         Map<Object, String> refused = new LinkedHashMap<>();
         refused.put(new BigDecimal("12.7"), "'12.7'");
-        refused.put(new BigDecimal("12.0"), "'12.0'");
+        refused.put(new BigDecimal("9007199254740992.0"), "'9007199254740992.0'");
         refused.put("12.5", "'12.5'");
         refused.put(true, "'True'");
         refused.put(null, "'None'");
@@ -247,6 +247,12 @@ class PlanTest {
             assertThrows(ExecutionPlanException.class, () -> Plan.build(Map.of(), result(Map.of("containers",
                     List.of(Map.of("container_type", "box", "placements", List.of(placement)))))));
         });
+    }
+
+    /** A whole number written as a fraction is that integer. */
+    @Test
+    void aWholeFractionIsThatInteger() {
+        assertEquals((Object) 12L, at(Plan.placementReference(0, withTicks(new BigDecimal("12.0"))), "position_ticks", "x"));
     }
 
     /** A tick that is absent, not null, is a missing field. */

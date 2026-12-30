@@ -1,6 +1,5 @@
 package com.packvium.commerce.rating;
 
-import com.packvium.support.PhpArrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,10 +44,7 @@ public record Tariff(String carrierId, String serviceId, long version, long effe
         }
         accessorials = Collections.unmodifiableMap(new LinkedHashMap<>(accessorials));
         for (Map.Entry<String, AccessorialCharge> entry : accessorials.entrySet()) {
-            // PHP stores a canonical-integer key such as "5" as the integer 5, which then
-            // never strictly equals the string id, so the reference refuses such an id.
-            // Reproduced so the two ports refuse the same documents.
-            if (PhpArrays.isIntegerKey(entry.getKey()) || !entry.getKey().equals(entry.getValue().accessorialId())) {
+            if (!entry.getKey().equals(entry.getValue().accessorialId())) {
                 throw new IllegalArgumentException(
                         "accessorials key must match its own accessorial_id: " + entry.getKey());
             }

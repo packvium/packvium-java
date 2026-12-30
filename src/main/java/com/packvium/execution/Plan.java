@@ -1,6 +1,7 @@
 package com.packvium.execution;
 
 import com.packvium.support.CanonicalJson;
+import com.packvium.support.JsonValue;
 import com.packvium.support.PythonRepr;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -10,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * An execution plan derived from an already validated packing result.
@@ -361,7 +363,8 @@ public final class Plan {
 
     /**
      * A score entry or a coordinate in ticks, refused unless it is an exact integer: never a
-     * boolean, a fraction (12.0 included) or a string. An integer past 64 bits is carried as the
+     * boolean, a fraction or a string. A whole fraction (12.0) is that integer, because JavaScript
+     * cannot tell the two apart once the text is parsed. An integer past 64 bits is carried as the
      * exact value, never wrapped, so the canonical writer refuses it as
      * {@code number_out_of_range}, as it refuses one past 2^53. O(1).
      */
@@ -371,6 +374,10 @@ public final class Plan {
         }
         if (value instanceof BigInteger big) {
             return big.bitLength() < Long.SIZE ? (Number) big.longValue() : big;
+        }
+        Optional<Long> whole = JsonValue.integer(value);
+        if (whole.isPresent()) {
+            return whole.get();
         }
         throw new ExecutionPlanException(
                 what + " must be an exact integer, got " + PythonRepr.string(spelling(value)));

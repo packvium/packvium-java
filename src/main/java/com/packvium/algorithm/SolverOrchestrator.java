@@ -6,6 +6,7 @@ import com.packvium.config.SolverProfile;
 import com.packvium.constraint.PlacementConstraint;
 import com.packvium.domain.Container;
 import com.packvium.domain.ItemInstance;
+import com.packvium.domain.Nesting;
 import com.packvium.domain.PackedContainer;
 import com.packvium.domain.Placement;
 import com.packvium.domain.UnpackedItem;
@@ -14,20 +15,26 @@ import com.packvium.extension.ContainerSelector;
 import com.packvium.extension.DefaultCandidateScorer;
 import com.packvium.extension.DefaultContainerSelector;
 import com.packvium.extension.ItemOrderStrategy;
+import com.packvium.objective.LandedCostSolutionScorer;
 import com.packvium.objective.ObjectiveRegistry;
+import com.packvium.objective.ObjectiveScore;
 import com.packvium.objective.SolutionScorer;
 import com.packvium.result.StartRecord;
 import com.packvium.support.PythonRepr;
 import com.packvium.support.SortKey;
 import com.packvium.support.StableSorter;
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 
 /**
  * Runs the portfolio: every solver over every distinct item order, each start on its own slice
@@ -44,6 +51,8 @@ public final class SolverOrchestrator {
      * containers; past this the lattice's own answer stands rather than spending the deadline.
      */
     private static final long BLOCK_START_SCAN_LIMIT = 2_000_000;
+    /** Container types a round of finishing an order may try. */
+    private static final int FINISHING_TYPES = 8;
     private static final Set<String> SOLVER_NAMES = new LinkedHashSet<>(
             List.of("grid", "extreme_points", "homogeneous_blocks", "layer", "maximal_spaces", "exact_small"));
 
@@ -325,8 +334,214 @@ public final class SolverOrchestrator {
             }).toList();
             solutions.add(new RawSolution(fallbackId, preloaded, unpacked, new SearchStats(), true, false, false));
             finished.add(new StartRecord(fallbackId, true, true, false, false, globalDeadline));
+        } else if (config.effortBudget().isPresent()) {
+            int best = bestAnswer(solutions, config);
+            solutions.set(best,
+                    finishedOrder(solutions.get(best), containers, config, deadline, preloaded.size()));
         }
         return new PortfolioRun(solutions, finished);
+    }
+
+    /** The answer the ranking would put first: by the objective, then start id; the earliest on a tie. O(r) scores. */
+    private static int bestAnswer(List<RawSolution> solutions, PackingConfig config) {
+        int best = 0;
+        ObjectiveScore bestScore = planScore(solutions.get(0), config);
+        for (int index = 1; index < solutions.size(); index++) {
+            ObjectiveScore score = planScore(solutions.get(index), config);
+            int order = score.compareTo(bestScore);
+            if (order < 0 || order == 0 && SortKey.compareCodePoints(solutions.get(index).solverName(),
+                    solutions.get(best).solverName()) < 0) {
+                best = index;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private static ObjectiveScore planScore(RawSolution solution, PackingConfig config) {
+        return ContainerPlanner.planScore(solution.containers(),
+                solution.unpacked().stream().map(UnpackedItem::instance).toList(), config);
+    }
+
+    /**
+     * {@code raw} with its leftover units placed, when the effort budget cut it.
+     *
+     * <p>A budget spent choosing among container types leaves units behind that a few more
+     * placements would ship. This step does not choose: it tops up the container opened last,
+     * unless that is one of the {@code fixed}, then opens further ones, trying at most
+     * {@link #FINISHING_TYPES} types a round. It runs on the portfolio's best answer only, so a
+     * start that packed everything is never replaced, and spends at most the start's budget once
+     * more. That work is outside the reported counters, which stay within the caller's limits
+     *, and the answer still says the budget stopped the search. A container its rate table
+     * cannot price is never kept: it would turn a shippable answer into a refusal.
+     */
+    private RawSolution finishedOrder(RawSolution raw, List<Container> containers, PackingConfig config,
+            Deadline deadline, int fixed) {
+        if (raw.unpacked().isEmpty() || !raw.effortLimitReached()) {
+            return raw;
+        }
+        SearchStats stats = new SearchStats();
+        SingleContainerSolver solver = new ExtremePointSolver(customConstraints, scorer);
+        Finishing finishing = new Finishing(
+                new ContainerPlanner(customSelector.orElseGet(DefaultContainerSelector::new), reasons), solver,
+                startConfig(new Start(solver, "volume:greedy", raw.unpacked().stream().map(UnpackedItem::instance)
+                        .toList()), config),
+                stats, deadline.withEffort(config.effortBudget().orElseThrow(), stats));
+        List<PackedContainer> packed = new ArrayList<>(raw.containers());
+        List<ItemInstance> remaining = volumeOrdered(
+                raw.unpacked().stream().map(UnpackedItem::instance).toList(), finishing.config());
+        if (packed.size() > fixed) {
+            remaining = topUp(finishing, packed, remaining, containers);
+        }
+        remaining = openFurther(finishing, packed, remaining, containers);
+        if (ContainerPlanner.planScore(packed, remaining, finishing.config())
+                .compareTo(planScore(raw, finishing.config())) >= 0) {
+            return raw;
+        }
+        Map<String, UnpackedItem> stated = new HashMap<>();
+        raw.unpacked().forEach(item -> stated.put(item.instance().id(), item));
+        List<UnpackedItem> unpacked = remaining.stream().map(unit -> stated.containsKey(unit.id())
+                ? stated.get(unit.id())
+                : new UnpackedItem(unit, "effort_limit", List.of())).toList();
+        return new RawSolution(raw.solverName(), packed, unpacked, raw.stats(), raw.timeLimitReached(),
+                raw.effortLimitReached(), false);
+    }
+
+    /** What the finishing step searches with: a greedy plan on a budget of its own. */
+    private record Finishing(ContainerPlanner planner, SingleContainerSolver solver, PackingConfig config,
+            SearchStats stats, Deadline budget) {
+        /** One container's trial, empty where the budget is spent, nothing was placed or it has no price. */
+        Optional<SingleContainerSolution> filled(Container container, long sequence, List<ItemInstance> units) {
+            if (budget.expired()) {
+                return Optional.empty();
+            }
+            try {
+                SingleContainerSolution one = planner.trial(solver, container, sequence, units, config, stats, budget)
+                        .solution();
+                boolean kept = one.state().placementCount() > 0 && LandedCostSolutionScorer.unpriceableContainer(
+                        List.of(ContainerPlanner.commit(one.state()).packed()), config).isEmpty();
+                return kept ? Optional.of(one) : Optional.empty();
+            } catch (TimeLimitReached cut) {
+                return Optional.empty();
+            }
+        }
+    }
+
+    /** Repack the last container with the leftover units too, keeping it only if it then holds more. */
+    private static List<ItemInstance> topUp(Finishing finishing, List<PackedContainer> packed,
+            List<ItemInstance> remaining, List<Container> containers) {
+        PackedContainer last = packed.get(packed.size() - 1);
+        Container declared = containers.stream().filter(container -> container.id().equals(last.container().id()))
+                .findFirst().orElseThrow();
+        List<ItemInstance> held = last.expandPlacements().stream().map(Placement::instance).toList();
+        List<ItemInstance> units = new ArrayList<>(held);
+        units.addAll(remaining);
+        units = volumeOrdered(units, finishing.config());
+        Optional<SingleContainerSolution> one = finishing.filled(declared, last.sequence(), units);
+        if (one.isEmpty() || one.get().state().placementCount() <= held.size()) {
+            return remaining;
+        }
+        ContainerPlanner.Committed committed = ContainerPlanner.commit(one.get().state());
+        packed.set(packed.size() - 1, committed.packed());
+        return without(units, committed.ids());
+    }
+
+    /** Open further containers, each round the trial the greedy plan would keep, until none places a unit. */
+    private static List<ItemInstance> openFurther(Finishing finishing, List<PackedContainer> packed,
+            List<ItemInstance> remaining, List<Container> containers) {
+        PackingConfig config = finishing.config();
+        long maximum = config.maxContainers().orElse((long) packed.size() + remaining.size());
+        while (!remaining.isEmpty() && packed.size() < maximum) {
+            Map<String, Long> opened = UnpackedReasons.openedByType(packed);
+            SortKey bestScore = null;
+            SingleContainerSolution best = null;
+            for (Container container : finishingTypes(remaining, containers, opened, config)) {
+                long sequence = 1 + packed.stream().filter(box -> box.container().id().equals(container.id()))
+                        .mapToLong(PackedContainer::sequence).max().orElse(0);
+                Optional<SingleContainerSolution> one = finishing.filled(container, sequence, remaining);
+                if (one.isEmpty()) {
+                    continue;
+                }
+                SortKey score = finishing.planner().roundScore(one.get(), remaining.size(), config, false);
+                if (bestScore == null || score.compareTo(bestScore) < 0) {
+                    bestScore = score;
+                    best = one.get();
+                }
+                if (one.get().state().placementCount() == remaining.size()) {
+                    break;
+                }
+            }
+            if (best == null) {
+                break;
+            }
+            ContainerPlanner.Committed committed = ContainerPlanner.commit(best.state());
+            packed.add(committed.packed());
+            remaining = without(remaining, committed.ids());
+        }
+        return remaining;
+    }
+
+    private static List<ItemInstance> without(List<ItemInstance> units, Set<String> ids) {
+        return units.stream().filter(unit -> !ids.contains(unit.id())).toList();
+    }
+
+    /** Largest first, behind the lead keys every ordering starts with. */
+    private static List<ItemInstance> volumeOrdered(List<ItemInstance> units, PackingConfig config) {
+        return StableSorter.sortBy(units, unit -> {
+            List<Object> key = new ArrayList<>(ItemOrdering.lead(unit, config));
+            key.add(unit.dimensions().volume().negate());
+            key.add(-unit.dimensions().maxEdge());
+            key.add(-unit.weight().ticks());
+            key.add(unit.id());
+            return new SortKey(key);
+        });
+    }
+
+    /**
+     * The container types worth a trial for these units: the cheapest that could hold them all by
+     * size, volume and weight, then the roomiest that could. Where none could, the roomiest that
+     * hold any unit. For u units, T types and d distinct items,
+     * expected O(u + T log(T+1) + T*d) with bounded eligibility checks.
+     */
+    private static List<Container> finishingTypes(List<ItemInstance> units, List<Container> containers,
+            Map<String, Long> opened, PackingConfig config) {
+        Map<String, ItemInstance> byItem = new LinkedHashMap<>();
+        units.forEach(unit -> byItem.put(unit.item().id(), unit));
+        Collection<ItemInstance> distinct = byItem.values();
+        BigInteger volume = units.stream().map(Nesting::itemOccupiedVolume).reduce(BigInteger.ZERO, BigInteger::add);
+        // Saturating: a total past a long is past every payload a container may state.
+        long weight = units.stream().mapToLong(unit -> unit.weight().ticks())
+                .reduce(0, ContainerPlanner::saturatingAdd);
+        Predicate<Container> couldHoldAll = container ->
+                container.innerDimensions().volume().compareTo(volume) >= 0
+                        && container.maxPayload().map(payload -> payload.ticks() >= weight).orElse(true)
+                        && distinct.stream().allMatch(unit -> holds(container, unit, config));
+
+        List<Container> inStock = containers.stream().filter(container -> container.quantity()
+                .map(quantity -> opened.getOrDefault(container.id(), 0L) < quantity).orElse(true)).toList();
+        List<Container> cheapest = ContainerPlanner.ordered(inStock);
+        List<Container> roomiest = StableSorter.sortBy(inStock, container -> SortKey.of(
+                container.innerDimensions().volume().negate(), container.costMinor(), container.id()));
+        List<Container> chosen = new ArrayList<>(cheapest.stream().filter(couldHoldAll)
+                .limit(FINISHING_TYPES - 1).toList());
+        if (chosen.isEmpty()) {
+            return roomiest.stream()
+                    .filter(container -> distinct.stream().anyMatch(unit -> holds(container, unit, config)))
+                    .limit(FINISHING_TYPES).toList();
+        }
+        Container mostRoom = roomiest.stream().filter(couldHoldAll).findFirst().orElseThrow();
+        if (!chosen.contains(mostRoom)) {
+            chosen.add(mostRoom);
+        }
+        return chosen;
+    }
+
+    /** Whether this unit may go into this container type and fits it empty in an allowed rotation. */
+    private static boolean holds(Container container, ItemInstance unit, PackingConfig config) {
+        List<String> tags = unit.item().eligibleContainerTags();
+        return (tags.isEmpty() || tags.stream().anyMatch(container.tags()::contains))
+                && unit.dimensions().uniqueRotations(unit.item().allowedRotations()).stream().anyMatch(oriented ->
+                        UnpackedReasons.fitsAlone(container, oriented.dimensions().expand(config.clearance())));
     }
 
     private List<Start> starts(List<ItemInstance> items, PackingConfig config, List<Container> containers) {

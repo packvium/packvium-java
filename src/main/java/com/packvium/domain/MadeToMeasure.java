@@ -106,8 +106,9 @@ public record MadeToMeasure(Sides minimum, Sides increment, long costPerSquareMe
     }
 
     /**
-     * The fabricated box's weight: the declared tare plus its board, rounded up. The request sets
-     * no ceiling on it, so a weight past 64-bit ticks is refused here by name.
+     * The fabricated box's weight: the declared tare plus its board, rounded up. The request rules
+     * refuse a machine whose largest box weighs past 64-bit ticks; a box cut outside a request is
+     * refused here by name.
      */
     public long boxTareTicks(long declaredTare, Sides sides) {
         BigInteger tare = BigInteger.valueOf(declaredTare).add(perSquareMetre(tarePerSquareMetre, surfaceArea(sides)));
